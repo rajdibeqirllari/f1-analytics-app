@@ -1,6 +1,6 @@
 import {Suspense,useEffect,useMemo,useRef,useState} from 'react';
 import {recoverableLazy} from '../../chunkRecovery';
-import {claimRadio,stopRadio} from '../broadcast/audioBus';
+import {claimRadio,stopRadio,registerVoice,whenRadioIdle} from '../broadcast/audioBus';
 import {request,post,teamColor} from '../../api';
 import {useSession} from '../../state';
 import {Action,Blank,Note} from '../kit';
@@ -202,18 +202,26 @@ const store={get:(k:string,d:string)=>{try{return localStorage.getItem('rhx-comm
 /** One audio channel for the whole commentary panel: the voice queue, real radio before a line, and the ▶ Radio button
  * all go through it, so clips never overlap and every switch (Voice off, Stream safe, leaving the page) stops it. */
 function useAudioChannel(){
- const el=useRef<HTMLAudioElement|null>(null),kind=useRef<'voice'|'radio'|null>(null);
- const stop=()=>{const a=el.current;if(a){a.onended=null;a.onerror=null;a.pause();a.removeAttribute('src');a.load()}el.current=null;kind.current=null;
-  if(typeof speechSynthesis!=='undefined')speechSynthesis.cancel()};
+ const el=useRef<HTMLAudioElement|null>(null),kind=useRef<'voice'|'radio'|null>(null),waiting=useRef<object|null>(null);
+ const stop=()=>{waiting.current=null;const a=el.current;if(a){a.onended=null;a.onerror=null;a.pause();a.removeAttribute('src');a.load()}el.current=null;kind.current=null;
+  registerVoice(null);if(typeof speechSynthesis!=='undefined')speechSynthesis.cancel()};
  const play=(url:string,k:'voice'|'radio',onEnd:()=>void,onFail:()=>void,manual=false)=>{
   // Team radio has one owner on the page (audioBus): a clip the 3D broadcast card already played is not played again
   // automatically (the ▶ Radio button still replays it on request).
   if(k==='radio'){if(!manual&&!claimRadio(url)){onEnd();return}stopRadio()}
-  stop();const a=new Audio(url);el.current=a;kind.current=k;
-  a.onended=()=>{if(el.current===a){el.current=null;kind.current=null;onEnd()}};a.onerror=()=>{if(el.current===a){el.current=null;kind.current=null;onFail()}};
-  a.play().catch(()=>{if(el.current===a){el.current=null;kind.current=null;onFail()}})};
+  stop();
+  const start=()=>{const a=new Audio(url);el.current=a;kind.current=k;
+   const fin=(cb:()=>void)=>()=>{if(el.current===a){el.current=null;kind.current=null;if(k==='voice')registerVoice(null);cb()}};
+   a.onended=fin(onEnd);a.onerror=fin(onFail);
+   // the commentator is registered with the bus: a broadcast radio clip that starts pauses it and resumes it afterwards
+   if(k==='voice')registerVoice(a);
+   a.play().catch(fin(onFail))};
+  // Radio first: the commentator never talks over a team radio clip; his line starts when the clip has finished.
+  if(k==='voice'){const tok={};waiting.current=tok;whenRadioIdle().then(()=>{if(waiting.current===tok){waiting.current=null;start()}})}
+  else start()};
+ const speak=(u:SpeechSynthesisUtterance)=>{const tok={};waiting.current=tok;whenRadioIdle().then(()=>{if(waiting.current===tok){waiting.current=null;speechSynthesis.speak(u)}})};
  useEffect(()=>()=>stop(),[]);
- return {stop,play,kind};
+ return {stop,play,speak,kind};
 }
 type Channel=ReturnType<typeof useAudioChannel>;
 
@@ -231,7 +239,7 @@ function useVoice(lines:Line[],on:boolean,voiceName:string,realRadio:boolean,tex
    // No voice for this language: text only, as the panel says. Never read Albanian in an English voice.
    const v=typeof speechSynthesis==='undefined'?undefined:speechSynthesis.getVoices().find(v=>v.name===opts.current.voiceName);
    if(opts.current.textOnly||!v){done();return}
-   const u=new SpeechSynthesisUtterance(item.text);u.voice=v;u.lang=v.lang;u.rate=1.07;u.onend=done;u.onerror=done;speechSynthesis.speak(u)};
+   const u=new SpeechSynthesisUtterance(item.text);u.voice=v;u.lang=v.lang;u.rate=1.07;u.onend=done;u.onerror=done;ch.speak(u)};
   const say=()=>{if(current.current!==item)return;if(item.audio)ch.play(item.audio,'voice',done,browser);else browser()};
   if(opts.current.realRadio&&item.radio?.url)ch.play(item.radio.url,'radio',say,say);else say()};
  useEffect(()=>{

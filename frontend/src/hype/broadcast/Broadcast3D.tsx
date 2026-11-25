@@ -10,6 +10,7 @@ import {useCallback,useEffect,useMemo,useRef,useState,type ReactNode} from 'reac
 import {BroadcastEngine,type CameraMode,type Hud} from './engine';
 import type {FeedInfo,SceneInfo,TimingRow} from './data';
 import {claimRadio,pauseRadio,playRadio,radioPlaying,stopRadio} from './audioBus';
+import RadioCard from './RadioCard';
 import './broadcast.css';
 
 type Row={number:string;code:string;position:number;color:string;knocked_out:boolean};
@@ -17,7 +18,9 @@ type Row={number:string;code:string;position:number;color:string;knocked_out:boo
  * position / interval / pit / out where it has them). `id` = the engine's driver key (Live: number, Replay: code). */
 export type TowerRow={id:string;code:string;color:string;pos:number|null;interval:string|null;tyre:string|null;pit:boolean;out:boolean;lapped?:string|null};
 export type TowerInfo={title:string;lap:number|null;total:number|null;rows:TowerRow[];estimated?:boolean};
-type RadioEvent={id:string;t:number;num:string;code:string;color:string;url:string|null;transcript:string};
+export type RadioSegment={start:number;end:number;text:string;speaker?:'driver'|'engineer'};
+export type RadioEvent={id:string;t:number;num:string;code:string;color:string;url:string|null;transcript:string;
+ segments?:RadioSegment[];waveform?:number[];duration?:number|null;analysed?:boolean;speaker_confidence?:number};
 
 const store={get:(k:string,d:string)=>{try{return localStorage.getItem('rhx-b3d-'+k)??d}catch{return d}},set:(k:string,v:string)=>{try{localStorage.setItem('rhx-b3d-'+k,v)}catch{}}};
 const radioMode=()=>{try{return localStorage.getItem('rhx-comm-radio-mode')==='real'?'real':'safe'}catch{return 'safe'}};
@@ -105,16 +108,21 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
    if(alive&&!feed.exact)tm=setTimeout(load,1000)};   // Live (follow or replay of a recording): the feed only knows clips it has passed
   load();return()=>{alive=false;clearTimeout(tm)}},[radioUrl,fileKey]);
  const clockNow=hud?.utc??null;
+ // A card stays up for the whole clip (never cut while it plays), and at least long enough to read it.
+ const showFor=(e:RadioEvent)=>Math.max(Math.min(14,6+(e.transcript?e.transcript.split(/\s+/).length/3:0)),(e.duration||0)+2.5);
  const card=useMemo(()=>{if(clockNow==null||!events.length)return null;let cur:RadioEvent|null=null;
-  for(const e of events){if(e.t>clockNow)break;const read=Math.min(14,6+(e.transcript?e.transcript.split(/\s+/).length/3:0));if(clockNow-e.t<read)cur=e}
+  for(const e of events){if(e.t>clockNow)break;if(clockNow-e.t<showFor(e)||(e.url&&radioPlaying(e.url)&&clockNow-e.t<60))cur=e}
   return cur},[events,clockNow]);
- const playedFor=useRef('');
+ const playedFor=useRef('');const playing=useRef<RadioEvent|null>(null);
  useEffect(()=>{   // one play per event, only when it is fresh at normal speed, never while paused or after a seek past it
-  if(!card){if(radioPlaying())stopRadio();return}
-  if(radioMode()!=='real'||!card.url||feed.paused||(feed.speed||1)>2.01)return;
+  // Stop a clip only when the clock really left it (seek back before it, or far past its end) or Stream safe is chosen,
+  // not when the card changes or the pointer moves.
+  const p=playing.current;
+  if(p&&radioPlaying(p.url||undefined)&&clockNow!=null&&(clockNow<p.t-1||clockNow>p.t+(p.duration||40)+4||radioMode()!=='real')){stopRadio();playing.current=null}
+  if(!card||radioMode()!=='real'||!card.url||feed.paused||(feed.speed||1)>2.01)return;
   if(playedFor.current===card.id)return;
   if(clockNow!=null&&clockNow-card.t>2)return;
-  playedFor.current=card.id;if(claimRadio(card.url))playRadio(card.url)},[card,feed.paused,feed.speed,clockNow]);
+  playedFor.current=card.id;if(claimRadio(card.url)){playing.current=card;playRadio(card.url)}},[card,feed.paused,feed.speed,clockNow]);
  useEffect(()=>{pauseRadio(!!feed.paused)},[feed.paused]);
  useEffect(()=>()=>stopRadio(),[fileKey]);
  const mates=useMemo(()=>Object.fromEntries((tower?.rows||[]).map(r=>[r.code,r])),[tower]);
@@ -159,10 +167,8 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
      {tower.estimated&&<footer>Intervals estimated from positions</footer>}
     </aside>}
     {isFs&&<canvas ref={mapCanvas} className="rhx-bmap" aria-label="Live circuit map"/>}
-    {isFs&&card&&<div className="rhx-bradio" role="status" style={{'--team':card.color||mates[card.code]?.color||'#888'} as React.CSSProperties} key={card.id}>
-     <header>TEAM RADIO</header><div className="who"><i/><b>{card.code}</b><span>{(info?.drivers?.[card.num]||info?.drivers?.[card.code])?.name||''}</span></div>
-     <p>{radioMode()==='real'&&card.transcript?`“${card.transcript}”`:`${card.code} on the radio to the team`}{radioMode()==='real'&&radioPlaying(card.url||undefined)?' ▶':''}</p>
-    </div>}
+    {isFs&&card&&<RadioCard key={card.id} ev={card} clock={clockNow} real={radioMode()==='real'} playing={radioMode()==='real'&&!!card.url&&radioPlaying(card.url)}
+     color={card.color||mates[card.code]?.color||'#888'} name={(info?.drivers?.[card.num]||info?.drivers?.[card.code])?.name||card.code}/>}
     <div className={'rhx-b3d-source is-'+(info?.source||'none')} title={info?.detail}>
      <b>{info?.label||'3D Broadcast'}</b>{!isFs&&<small>{info?.session?`${info.session.year||''} ${info.session.meeting} · ${info.session.name}`:''}</small>}
      {hud?.lines.available&&<small className="lines">{hud.lines.mode==='recon'?<>Timing &amp; order: {info?.source==='recorded'?'recorded':'timing feed'} · side-by-side: <b>reconstructed</b>{hud.lines.uncertainNow?` · ${hud.lines.uncertainNow} uncertain`:''}</>:'Raw positions (no reconstruction)'}</small>}

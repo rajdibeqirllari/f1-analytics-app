@@ -303,6 +303,9 @@ def radio_events():
                 transcript = ''
         url = f'/api/live/radio/{folder.name}/{name}' if (folder / name).is_file() else (STATIC + _up.quote(str(session_path) + str(cap['Path'])) if session_path else None)
         code, color = codes.get(num, (num, ''))
-        out.append(dict(id=f'{num}:{cap["Utc"]}', t=round(t, 3), num=num, code=code, color=color, url=url, transcript=transcript))
+        ev = dict(id=f'{num}:{cap["Utc"]}', t=round(t, 3), num=num, code=code, color=color, url=url, transcript=transcript)
+        static = (STATIC + _up.quote(str(session_path) + str(cap['Path']))) if session_path else None
+        from services import radio_segments
+        out.append(radio_segments.enrich(ev, folder / name, static))   # timed segments, driver/engineer, waveform
     out.sort(key=lambda e: e['t'])
     return dict(file=_feed.path.name, events=out)

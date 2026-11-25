@@ -291,7 +291,13 @@ def radio_events(item: dict, payload: dict) -> dict:
         num = str(int(r.get('driver_number') or 0))
         code = rc['numbers'].get(num, num)
         info = (payload.get('drivers') or {}).get(code) or {}
-        out.append(dict(id=f"{num}:{r.get('date')}", t=round(t, 3), num=num, code=code, color=info.get('color') or '',
-                        url=r.get('recording_url'), transcript=''))
+        ev = dict(id=f"{num}:{r.get('date')}", t=round(t, 3), num=num, code=code, color=info.get('color') or '',
+                  url=r.get('recording_url'), transcript='')
+        if ev['url']:
+            from services import radio_segments
+            from pathlib import Path as _P
+            mp3 = _P(__file__).resolve().parents[1] / 'outputs' / 'radio' / 'replay' / str(rc['session_key']) / _P(str(ev['url'])).name
+            ev = radio_segments.enrich(ev, mp3, ev['url'])
+        out.append(ev)
     out.sort(key=lambda e: e['t'])
     return dict(events=out, reason='' if out else 'No team radio published for this session.')
