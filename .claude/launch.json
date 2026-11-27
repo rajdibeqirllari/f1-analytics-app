@@ -12,6 +12,18 @@
       "runtimeExecutable": "cmd",
       "runtimeArgs": ["/c", "C:\\f1hud_app\\scripts\\run_isolated_engine.cmd"],
       "port": 8002
+    },
+    {
+      "name": "engine-motion-before-8003",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "C:\\f1hud_app\\scripts\\run_motion_engine.cmd", "dist-motion-before"],
+      "port": 8003
+    },
+    {
+      "name": "engine-motion-8003",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "C:\\f1hud_app\\scripts\\run_motion_engine.cmd", "dist-motion"],
+      "port": 8003
     }
   ]
 }

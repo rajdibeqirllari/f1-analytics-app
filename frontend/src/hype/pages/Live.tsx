@@ -11,7 +11,7 @@ type Row={number:string;code:string;name:string;team:string;color:string;positio
  last:{value:string|null;personal:boolean;overall:boolean};sectors:{value:string|null;personal:boolean;overall:boolean}[];segments:number[][];
  laps:number|null;in_pit:boolean;pit_out:boolean;retired:boolean;stopped:boolean;knocked_out:boolean;cutoff:boolean;
  tyre:{compound:string|null;new:boolean;laps:number|null};progress:number|null;speed_trap:number|null;fastest?:boolean};
-type Snap={feed:null|{mode:'follow'|'replay';file:string;speed:number;paused:boolean;start:number|null;end:number|null;clock:number|null;messages:number;updated:number|null;ended?:boolean;growing?:boolean};
+type Snap={feed:null|{mode:'follow'|'replay';file:string;speed:number;paused:boolean;start:number|null;end:number|null;clock:number|null;messages:number;updated:number|null;ended?:boolean;growing?:boolean;seq?:number};
  recorder:{running:boolean;file:string|null;exit_code:number|null;log:string};
  session?:{name:string;type:string;meeting:string;circuit:string;country:string;status:string;part:number|null;qualifying:boolean;remaining:number|null;lap:number|null;laps:number|null;year:number|null};
  flag?:{state:string;text:string};segments?:number[];yellows?:{sector:number;double:boolean}[];marshal_sectors?:number;drivers?:Row[];race_control?:{time:string;category:string;flag:string|null;message:string}[];
@@ -36,9 +36,14 @@ const knockFrom=(part:number|null|undefined,count:number)=>part===1?count-5:part
 
 function useLive(){
  const [snap,setSnap]=useState<Snap|null>(null),[err,setErr]=useState(''),[lastOk,setLastOk]=useState(0);
- useEffect(()=>{let alive=true;let t:any;const tick=async()=>{try{const s=await request<Snap>('/api/live/state');if(alive){setSnap(s);setErr('');setLastOk(Date.now())}}
-  catch(e){if(alive)setErr((e as Error).message||'No answer')}finally{if(alive)t=setTimeout(tick,1000)}};tick();return()=>{alive=false;clearTimeout(t)}},[]);
- return {snap,err,lastOk};
+ // refresh(): poll now (after the viewer's own Play/Pause/seek/speed), so the 3D view starts within a round trip
+ // instead of up to a second later; answers older than one already shown are dropped.
+ const kick=useRef<()=>void>(()=>{});
+ useEffect(()=>{let alive=true;let t:any;let sent=0,shown=0;const tick=async()=>{clearTimeout(t);const id=++sent;
+   try{const s=await request<Snap>('/api/live/state');if(alive&&id>shown){shown=id;setSnap(s);setErr('');setLastOk(Date.now())}}
+   catch(e){if(alive&&id>shown)setErr((e as Error).message||'No answer')}finally{if(alive&&id===sent)t=setTimeout(tick,1000)}};
+  kick.current=()=>{if(alive)tick()};tick();return()=>{alive=false;clearTimeout(t)}},[]);
+ return {snap,err,lastOk,refresh:()=>kick.current()};
 }
 
 /** Smooth car motion along the lap. The feed only says where each car is about once a second, and its
@@ -357,7 +362,7 @@ function Sources({files,filesErr,showHidden,setShowHidden,onOpen,onRecord,onLabe
 }
 
 export default function Live(){
- const {snap,err,lastOk}=useLive();
+ const {snap,err,lastOk,refresh}=useLive();
  const {calendar}=useSession();
  const [files,setFiles]=useState<File[]|null>(null),[filesErr,setFilesErr]=useState(''),[showHidden,setShowHidden]=useState(false);
  const [busy,setBusy]=useState(false),[actionErr,setActionErr]=useState('');
@@ -383,7 +388,7 @@ export default function Live(){
  const open=(f:File,mode:'follow'|'replay')=>act('Opening the recording',()=>post('/api/live/open',{folder:f.folder,name:f.name,mode,speed:1}));
  const record=()=>act('Going live',async()=>{await post('/api/live/record',{});loadFiles()});
  const label=(f:File,patch:{title?:string;hidden?:boolean})=>act('Saving that',async()=>{await post('/api/live/files/label',{folder:f.folder,name:f.name,...patch});await loadFiles()});
- const control=(body:any)=>act('That control',()=>post('/api/live/control',body));
+ const control=(body:any)=>act('That control',async()=>{await post('/api/live/control',body);refresh()});
  // Title for the start screen: the session running now or next, from the calendar; otherwise neutral.
  const nextSession=useMemo(()=>{const now=Date.now();let best:{name:string;t:number}|null=null;
   for(const r of calendar){const round=toRound(r,now);for(const x of round.sessions){if(!x.start)continue;const t=+x.start;

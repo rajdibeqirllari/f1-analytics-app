@@ -2,7 +2,8 @@
  * render loop (independent of React). React only passes the feed, the selected driver and the camera mode in,
  * and receives a small HUD object a few times a second. */
 import * as THREE from 'three';
-import {Buffer,Clock,TrackCurve,fetchSamples,neighbours,poses,type FeedInfo,type LinesMode,type Pose,type SceneInfo,type TimingRow} from './data';
+import {Buffer,Clock,TrackCurve,fetchSamples,neighbours,type FeedInfo,type LinesMode,type Pose,type SceneInfo,type TimingRow} from './data';
+import {FieldMotion,type MotionMode} from './motion';
 import {labelTexture,makeCar,type CarObject} from './car';
 import {loadVenue,nightEnvironment,venueKey,type Venue,type Alignment} from './venue';
 import {MiniMap} from './minimap';
@@ -52,7 +53,10 @@ export class BroadcastEngine{
  el:HTMLElement;renderer:THREE.WebGLRenderer;scene=new THREE.Scene();camera:THREE.PerspectiveCamera;
  clock=new Clock();info:SceneInfo|null=null;track:TrackCurve|null=null;world=new THREE.Group();
  cars=new Map<string,CarObject>();labels=new Map<string,string>();buf:Buffer|null=null;prev:Buffer|null=null;
- hints=new Map<string,number>();headings=new Map<string,number>();correction=new Map<string,{v:number;at:number}>();
+ /** Reconciled car motion (motion.ts): the one set of poses every camera, the minimap and the HUD use. */
+ motion=new FieldMotion();
+ /** Source clock of the last feed update (diagnostics) and the last frame's duration in seconds (camera easing). */
+ srcClock:number|null=null;frameDt=1/60;
  feed:FeedInfo|null=null;focus:string|null=null;mode:CameraMode='pod';source='auto';
  /** Where samples come from (Live: the engine's feed; Replay: the loaded replay) and, on Replay, the page's own
   * classification at the displayed instant (the replay payload has no timing feed). */
@@ -105,8 +109,16 @@ export class BroadcastEngine{
    if(mat){for(const x of Array.isArray(mat)?mat:[mat]){(x as any).map?.dispose?.();x.dispose()}}});
   this.occluders=[];this.world.clear();this.proc=new THREE.Group();this.far=new THREE.Group();this.cars.clear();this.labels.clear()}
 
- resetMotion(){this.gen++;this.inflight?.abort();this.inflight=null;this.buf=null;this.prev=null;this.hints.clear();this.headings.clear();this.correction.clear();
+ resetMotion(){this.gen++;this.inflight?.abort();this.inflight=null;this.buf=null;this.prev=null;this.motion.clear();
   this.site=-1;this.lookReady=false;this.camReady=false;this.battle=null;this.lastFetch=0}
+ /** Explicit seek on the same timeline: cars jump to the new instant (no easing), buffers are kept when they still cover it. */
+ seekMotion(){this.motion.snapAll();this.lookReady=false;this.camReady=false;this.battle=null;const D=this.display();
+  if(!(this.buf&&this.buf.covers(D))){this.gen++;this.inflight?.abort();this.inflight=null;this.lastFetch=0;if(this.prev&&!this.prev.covers(D))this.prev=null}}
+ /** Smooth reconciled motion (default) or the raw source target every frame, for diagnosis. Display only. */
+ setMotionMode(m:MotionMode){if(m!==this.motion.mode){this.motion.mode=m;this.motion.snapAll()}}
+ /** Diagnostics: field-wide motion statistics, and a per-frame trace of one driver (or all with null). */
+ motionStats(){return this.motion.stats()}
+ motionTrace(num:string|null|undefined,on=true){this.motion.trace=[];this.motion.traceNum=num??null;this.motion.traceOn=on;return on}
 
  setTiming(t:Record<string,TimingRow>|null){this.external=t}
  timingOf(num:string,D:number,buf:Buffer|null):TimingRow|null{return this.external?this.external[num]??null:buf?buf.timingAt(num,D):null}
@@ -128,7 +140,7 @@ export class BroadcastEngine{
   this.sun.color.set(night?0xbfd0ff:0xfff1dc);this.sun.intensity=night?0.55:1.9;this.amb.intensity=night?0.45:0;
   this.renderer.toneMappingExposure=night?1.15:1.05}
 
- setFeed(f:FeedInfo){this.feed=f;const r=this.clock.update(f,performance.now());if(r!=='ok')this.resetMotion();this.pump()}
+ setFeed(f:FeedInfo){this.feed=f;this.srcClock=f.clock;const r=this.clock.update(f,performance.now());if(r==='reset')this.resetMotion();else if(r==='seek')this.seekMotion();this.pump()}
  /** Season of the session: the scene's year, else the session start date or the recording's file name. */
  sessionYear(info:SceneInfo):number|null{const y=info.session?.year;if(y)return y;
   const m=String(info.session?.start||'').match(/(20\d\d)-/)||String(info.file||'').match(/(20\d\d)-\d\d-\d\d/);return m?Number(m[1]):null}
@@ -379,9 +391,7 @@ export class BroadcastEngine{
   fetchSamples(this.samplesBase,t0,t1,this.source,step,ctrl.signal).then(nb=>{
    if(gen!==this.gen||this.disposed)return;
    if(this.info&&nb.key!==this.info.key){this.fetchErr='The position source changed. Reloading the scene…';return}
-   // Live data replaces extrapolated samples: blend the difference out instead of jumping (estimated mode).
-   if(this.buf&&nb.source==='estimated'){const D2=this.display(),w=performance.now();
-    for(const num of nb.est.keys()){const a=this.buf.estAt(num,D2),c=nb.estAt(num,D2);if(a&&c){const v=a.s-c.s;if(Math.abs(v)>0.3&&Math.abs(v)<60)this.correction.set(num,{v,at:w})}}}
+   // New data (live revisions included) only moves the target: the reconciler in motion.ts absorbs the difference.
    this.prev=this.buf;this.buf=nb;this.fetchErr=''})
   .catch(e=>{if(gen===this.gen&&(e as Error).name!=='AbortError')this.fetchErr=(e as Error).message})
   .finally(()=>{if(this.inflight===ctrl)this.inflight=null})}
@@ -390,9 +400,10 @@ export class BroadcastEngine{
  frame(){
   const tr=this.track,info=this.info;const now=performance.now();
   if(!tr||!info){this.renderer.render(this.scene,this.camera);return}
-  const D=this.display();
+  const D=this.display();const dw=this.lastFrame?now-this.lastFrame:0;
   const buf=this.buf&&Number.isFinite(D)&&this.buf.covers(D)?this.buf:this.prev&&this.prev.covers(D)?this.prev:null;
-  const all=buf?poses(buf,tr,D,this.hints,this.headings,this.correction,now,this.lines):new Map<string,Pose>();this.lastAll=all;
+  const all=Number.isFinite(D)&&(this.buf||this.prev)?this.motion.frame(this.buf,this.prev,tr,D,this.lines,{w:now,dw,src:this.srcClock??NaN}):new Map<string,Pose>();this.lastAll=all;
+  this.frameDt=Math.min(0.1,Math.max(0.001,dw/1000||1/60));
   // Selected driver: the viewer's pick, else the leader at this instant.
   let sel=this.focus,auto=false;
   if(!sel||!info.drivers[sel]){auto=true;let best=99;if(buf||this.external)for(const num of Object.keys(info.drivers)){const t=this.timingOf(num,D,buf);if(t?.pos&&t.pos<best&&!t.out){best=t.pos;sel=num}}}
@@ -405,13 +416,13 @@ export class BroadcastEngine{
    let pitch=p.offTrack?0:Math.atan2(ahead.z-behind.z,6);
    if(this.venue&&!p.offTrack){const fx=Math.cos(p.h)*3,fy=Math.sin(p.h)*3;pitch=Math.atan2(this.venue.heightAt(p.x+fx,p.y+fy)-this.venue.heightAt(p.x-fx,p.y-fy),6)}
    car.group.rotation.set(0,p.h,pitch);
-   if(isDetailed(car)){car.wheels.forEach((w,k)=>{w.rotation.z=-(p.d%2000)/(car.radii[k]||0.355)});
+   if(isDetailed(car)){car.wheels.forEach((w,k)=>{w.rotation.z=-(p.s%2000)/(car.radii[k]||0.355)});
     // steer with the circuit's curvature at this point (the feed has no steering data)
     const a2=tr.at(p.d+6),b2=tr.at(p.d-6);let dh=a2.h-b2.h;dh=(dh+Math.PI*3)%(Math.PI*2)-Math.PI;const st=THREE.MathUtils.clamp(Math.atan(3.4*dh/12)*1.15,-0.35,0.35);
     for(const s of car.steer)s.rotation.y=st;
     const dist=car.group.position.distanceTo(this.camera.position);const hi=dist<70||(num===sel&&this.mode!=='broadcast');
     if(car.lod[0])car.lod[0].visible=hi;if(car.lod[1])car.lod[1].visible=!hi}
-   else{const spin=-(p.d%1000)/0.36;for(const w of car.wheels)w.rotation.z=spin}
+   else{const spin=-(p.s%1000)/0.36;for(const w of car.wheels)w.rotation.z=spin}
    const own=num===sel&&this.mode!=='broadcast';car.helmet.visible=!(own&&this.mode==='cockpit');car.label.visible=!own;
    const tag=`${t?.pos??''}|${p.flag}`;if(this.labels.get(num)!==tag){this.labels.set(num,tag);const m=info.drivers[num];
     (car.label.material as THREE.SpriteMaterial).map?.dispose();(car.label.material as THREE.SpriteMaterial).map=labelTexture(m.code,m.color,t?.pos);
@@ -444,7 +455,7 @@ export class BroadcastEngine{
  }
 
  placeCamera(me:Pose|null,all:Map<string,Pose>,sel:string|null,tr:TrackCurve,now:number){
-  const cam=this.camera;const dt=1/60;
+  const cam=this.camera;const dt=this.frameDt;   // real frame time: camera easing is frame-rate independent
   if(!me){const p=this.lastSel;if(!p&&!this.camReady){const c=tr.at(0);cam.position.copy(W(c.x,c.y,c.z+60));cam.lookAt(W(c.x+Math.cos(c.h)*120,c.y+Math.sin(c.h)*120,c.z));this.camReady=true}return}
   if(this.mode==='broadcast'){this.broadcastCam(me,all,tr,now);return}
   const car=this.cars.get(me.num)!;const cockpit=this.mode==='cockpit';
@@ -486,7 +497,7 @@ export class BroadcastEngine{
   const meW=W(me.x,me.y,me.z+0.6);let target=meW.clone().add(new THREE.Vector3(Math.cos(me.h),0,-Math.sin(me.h)).multiplyScalar(Math.min(6,me.speed*0.08)));let span=7;
   const other=this.battle?all.get(this.battle):null;
   if(other){const oW=W(other.x,other.y,other.z+0.6);target=meW.clone().add(oW).multiplyScalar(0.5);span=meW.distanceTo(oW)+9}
-  const dt=1/60;if(!this.lookReady){this.look.copy(target);this.lookReady=true}else this.look.lerp(target,1-Math.exp(-dt/0.22));
+  const dt=this.frameDt;if(!this.lookReady){this.look.copy(target);this.lookReady=true}else this.look.lerp(target,1-Math.exp(-dt/0.22));
   cam.position.copy(site.pos);cam.lookAt(this.look);
   const dist=site.pos.distanceTo(this.look);const fill=0.42;const hHalf=Math.atan(span/(2*dist*fill));
   const v=THREE.MathUtils.clamp(2*THREE.MathUtils.radToDeg(Math.atan(Math.tan(hHalf)/cam.aspect)),2.5,42);

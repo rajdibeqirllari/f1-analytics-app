@@ -149,7 +149,9 @@ function Player({pl,onReload,hidden,scene}:{pl:Payload;onReload:()=>void;hidden?
  const pos=useRef(T);pos.current=T;
  const focusRef=useRef(focus);focusRef.current=focus;
  useEffect(()=>registerResume(()=>({replay:{t:pos.current,focus:focusRef.current,scene}})),[scene]);
- const toggle=()=>{if(!live.current.playing&&pos.current>=t1)setT(t0);setPlaying(p=>!p)};
+ // Explicit jumps (slider, restart) are numbered so the 3D view tells them apart from ordinary playback.
+ const seekSeq=useRef(0);
+ const toggle=()=>{if(!live.current.playing&&pos.current>=t1){seekSeq.current++;setT(t0)}setPlaying(p=>!p)};
  useEffect(()=>{if(hidden){setPlaying(false);return}
   const key=(e:KeyboardEvent)=>{if(spaceIsForPlayer(e)){e.preventDefault();toggle()}};
   window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[hidden,t0,t1]);
@@ -179,10 +181,10 @@ function Player({pl,onReload,hidden,scene}:{pl:Payload;onReload:()=>void;hidden?
  const sel=rows.find(r=>r.code===focus);
  const statuses=pl.technical.track_statuses.filter(s=>s.start_time<=T).slice(-12).reverse();
  const mapCars:MapCar[]=rows.filter(r=>r.car).map(r=>{const [x,y]=r.p!=null?atPoint(g,r.p):[r.x,r.y];return {code:r.code,color:r.info.color,position:r.position,x,y,p:r.p,off:r.off,out:r.out}});
- const seek=(v:number)=>setT(Math.max(t0,Math.min(t1,v)));
+ const seek=(v:number)=>{seekSeq.current++;setT(Math.max(t0,Math.min(t1,v)))};
  const intervals=rows.map((r,i)=>{const ahead=rows[i-1];return i===0||r.gap==null||ahead?.gap==null?null:typeof r.gap==='string'||typeof ahead.gap==='string'?(typeof r.gap==='string'&&r.gap!==ahead.gap?r.gap:null):r.gap-(ahead.gap as number)});
  // 3D view: the same instant as the tower. Its clock is this page's playback time, its HUD this tower's classification.
- const feed={mode:'replay' as const,file:scene,speed,paused:!playing,clock:T,start:t0,end:t1,exact:true};
+ const feed={mode:'replay' as const,file:scene,speed,paused:!playing,clock:T,start:t0,end:t1,exact:true,seq:seekSeq.current};
  const timing=Object.fromEntries(rows.map((r,i)=>{const int=intervals[i];return [r.code,{pos:r.position<99?r.position:null,laps:Math.max(0,(r.car?.lap??1)-1),
   interval:int==null?null:typeof int==='string'?int:'+'+Math.max(0,int).toFixed(1),gap:i===0&&race?null:fmtGap(r.gap),inPit:r.off,retired:r.out,stopped:false,out:false}]}));
  // Fullscreen broadcast tower: same rows and instant as the tower below; intervals to the car ahead (estimated from positions).

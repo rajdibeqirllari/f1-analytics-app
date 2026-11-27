@@ -1,9 +1,11 @@
-/** 3D Broadcast data layer: the shared clock, the short sample buffer and car poses as pure functions of time.
- * Nothing here depends on React: the render loop reads it every frame. A car's place at instant D depends only on
- * D and the samples, so every camera sees the same cars in the same place at the same timestamp. */
+/** 3D Broadcast data layer: the shared display clock, the short sample buffer and the circuit curve.
+ * Nothing here depends on React: the render loop reads it every frame. The poses that are drawn come from motion.ts
+ * (raw target from these samples + a per-car reconciler), so every camera and the minimap see the same cars.
 
 /** `exact`: the clock is the page's own playback time, sent every frame (Replay page), not a once-a-second poll. */
-export type FeedInfo={mode:'follow'|'replay';file:string;speed:number;paused:boolean;clock:number|null;start:number|null;end:number|null;ended?:boolean;growing?:boolean;exact?:boolean};
+export type FeedInfo={mode:'follow'|'replay';file:string;speed:number;paused:boolean;clock:number|null;start:number|null;end:number|null;ended?:boolean;growing?:boolean;exact?:boolean;
+ /** Explicit seek counter (Replay page: slider/restart; engine feed: seek/restart). A change means "jump", whatever the size. */
+ seq?:number};
 export type SceneTrack={x:number[];y:number[];z:number[];length:number;source:string;pit:number[][]|null;pit_frac:{entry:number;exit:number}|null;speed:number[];line?:number[];
  /** The scene is the F1 position frame (metres) minus this offset (dx, dy, dz); venue models use it for exact placement. */
  frame?:number[]|null};
@@ -20,24 +22,45 @@ type RawSamples={key:string;t0:number;t1:number;frontier:number;source:'recorded
 /** In follow (live) mode the picture runs this far behind the newest data, so cars move between real crossings. */
 export const LIVE_DELAY=5;
 
-/** Display clock in recording seconds, driven by the engine's feed clock (polled once a second) and run locally
- * in between. Small disagreements are blended out; a jump (seek, new file, speed change) resets the buffer. */
+/** One display clock for the whole field, in recording seconds. It runs locally at the playback speed and is steered
+ * towards the page's clock (Replay: every frame, `exact`) or the engine's feed clock (Live: polled once a second) by a
+ * bounded rate change that fades out (poll: ±5 %, up to ±15 % while catching up a real lag; exact: ±15 %), so it never runs
+ * backwards and never steps. Only an explicit seek (`seq` changed), a target moved while paused, a new file/mode, or a
+ * disagreement far beyond poll jitter jumps it ('seek' / 'reset'). Pause freezes the displayed instant at once. */
 export class Clock{
- key='';base=0;at=0;speed=1;paused=true;offset=0;offsetAt=0;valid=false;
+ key='';valid=false;paused=true;speed=1;base=0;at=0;corr=0;slew=1.2;lastTarget=NaN;seq:number|undefined=undefined;
+ /** follow mode: the feed clock jumped far back (e.g. heartbeats with a frozen stamp after the session ends): hold here until it catches up */
+ hold=false;
  update(f:FeedInfo,now:number):'reset'|'seek'|'ok'{
   if(f.clock==null){this.valid=false;return 'ok'}
-  const key=f.file+'|'+f.mode,target=f.clock-(f.mode==='follow'?LIVE_DELAY:0);
+  const key=f.file+'|'+f.mode,T=f.clock-(f.mode==='follow'?LIVE_DELAY:0);
   const speed=f.mode==='replay'?f.speed:1,paused=f.mode==='replay'&&f.paused;
-  if(key!==this.key||!this.valid){Object.assign(this,{key,base:target,at:now,speed,paused,offset:0,valid:true});return 'reset'}
-  const predicted=this.now(now),err=target-predicted;
-  if(f.exact){const jump=Math.abs(err)>Math.max(2.5,speed*2.2);Object.assign(this,{base:target,at:now,speed,paused,offset:0});return jump?'seek':'ok'}
-  if(paused!==this.paused||speed!==this.speed){const jump=Math.abs(err)>Math.max(2,speed*1.5);
-   Object.assign(this,{base:target,at:now,speed,paused,offset:0});return jump?'seek':'ok'}
-  if(Math.abs(err)>Math.max(2.5,speed*2.2)){Object.assign(this,{base:target,at:now,offset:0});return 'seek'}
-  if(!paused){this.offset=predicted-target;this.offsetAt=now}
-  this.base=target;this.at=now;return 'ok'}
- now(t:number){if(!this.valid)return NaN;const raw=this.paused?this.base:this.base+(t-this.at)/1000*this.speed;
-  const k=this.paused?0:Math.max(0,1-(t-this.offsetAt)/700);return raw+this.offset*k}
+  const hard=(r:'reset'|'seek')=>{Object.assign(this,{key,base:T,at:now,speed,paused,corr:0,valid:true,lastTarget:T,seq:f.seq,hold:false});return r};
+  if(key!==this.key||!this.valid)return hard('reset');
+  const seqJump=f.seq!=null&&this.seq!=null&&f.seq!==this.seq;this.seq=f.seq;
+  if(seqJump)return hard('seek');
+  const cur=this.now(now),moved=T!==this.lastTarget;this.lastTarget=T;
+  if(paused){
+   // pausing freezes what is on screen; a target moved while paused is a scrub (jump there)
+   if(!this.paused){Object.assign(this,{base:cur,at:now,paused:true,corr:0,speed});return Math.abs(T-cur)>Math.max(1.5,speed)?hard('seek'):'ok'}
+   return moved&&Math.abs(T-cur)>1e-6?hard('seek'):'ok'}
+  // rebase at the current displayed instant (continuous), then steer towards the target
+  this.base=cur;this.at=now;this.paused=false;this.speed=speed;
+  const err=T-cur,exact=!!f.exact,signalled=f.seq!=null;
+  const fwd=f.mode==='follow'?8:exact?(signalled?Math.max(3,3*speed):Math.max(1,0.75*speed)):(signalled?Math.max(4,2*speed):Math.max(2,1.5*speed));
+  const back=f.mode==='follow'?6:exact?(signalled?Math.max(1.5,1.5*speed):Math.max(0.6,0.6*speed)):(signalled?Math.max(2.5,1.5*speed):Math.max(1.2,speed));
+  if(f.mode==='follow'&&(err<-back||(this.hold&&err<0))){this.hold=true;this.corr=0;return 'ok'}   // never backwards: wait for the feed
+  this.hold=false;
+  if(err>fwd||err<-back)return hard('seek');
+  // poll jitter (tens of ms) is slewed at ≤ 5 %; a real lag (e.g. the first poll after Play) at up to 15 %
+  const big=Math.max(0,Math.min(1,(Math.abs(err)/speed-0.3)/1.2));
+  // follow (live): the stream clock itself jitters by tenths of a second and LIVE_DELAY absorbs it, so slew gently (≤ 8 %)
+  const follow=f.mode==='follow';
+  this.slew=exact?0.35:3;const gain=exact?1:0.6,dead=exact?0.008*speed:follow?0.05:0.02*speed,maxRate=exact?0.15:follow?0.05+0.03*big:0.05+0.1*big;
+  const lim=maxRate*speed*this.slew;this.corr=Math.abs(err)<dead?0:Math.max(-lim,Math.min(lim,err*gain));
+  return 'ok'}
+ now(t:number){if(!this.valid)return NaN;if(this.paused||this.hold)return this.base;const dt=Math.max(0,t-this.at)/1000;
+  return this.base+dt*this.speed+this.corr*(1-Math.exp(-dt/this.slew))}
 }
 
 /** The circuit as a smooth closed curve at ~2 m spacing (track plane: x east, y north, z elevation). */
@@ -80,7 +103,8 @@ export class TrackCurve{
   return {i:best,dist:Math.sqrt(bd),d:this.s[best]}}
 }
 
-export type Pose={num:string;x:number;y:number;z:number;h:number;d:number;lapFrac:number;offTrack:boolean;flag:'ok'|'extrapolated'|'stale';speed:number;
+export type Pose={num:string;x:number;y:number;z:number;h:number;d:number;
+ /** drawn distance along the lap, unwrapped (continuous across the start/finish line; wheels, diagnostics) */ s:number;lapFrac:number;offTrack:boolean;flag:'ok'|'extrapolated'|'stale';speed:number;
  /** Lateral placement: 'source' as recorded/estimated, 'recon' shifted by the reconstruction (uncertain/grid flags). */
  lateral:'source'|'recon';uncertain:boolean;grid:boolean;offset:number};
 export type LinesMode='recon'|'raw';
@@ -110,59 +134,12 @@ export class Buffer{
   return {o:c.o[i]+(c.o[j]-c.o[i])*k,v:(c.o[j]-c.o[i])/this.rstep,q:k<0.5?c.q[i]:c.q[j]}}
  timingAt(num:string,D:number):TimingRow|null{const rows=this.timing.get(num);if(!rows||!rows.length)return null;let lo=0,hi=rows.length-1,ans=-1;
   while(lo<=hi){const m=(lo+hi)>>1;if(rows[m].t<=D){ans=m;lo=m+1}else hi=m-1}return ans<0?rows[0].row:rows[ans].row}
- /** Cumulative distance (estimated mode) at D, linear between the server's evenly spaced samples. */
- estAt(num:string,D:number):{s:number;f:number}|null{const c=this.est.get(num);if(!c)return null;const q=(D-this.t0)/this.step;
-  const i=Math.floor(q);if(i<0||i>=c.s.length)return null;const j=Math.min(c.s.length-1,i+1),k=q-i;const a=c.s[i],b=c.s[j];
-  if(Number.isNaN(a)||Number.isNaN(b))return null;return {s:a+(b-a)*k,f:Math.max(c.f[i],c.f[j])}}
- /** Recorded coordinates at D: cubic Hermite between timestamped samples (no smoothing of the data itself). */
- recAt(num:string,D:number):{x:number;y:number;z:number;vx:number;vy:number;flag:'ok'|'extrapolated'|'stale'}|null{
-  const c=this.rec.get(num);if(!c||c.t.length<2)return null;const t=c.t,n=t.length;
-  if(D<t[0]-0.5)return null;
-  let lo=0,hi=n-1;while(lo<hi-1){const m=(lo+hi)>>1;if(t[m]<=D)lo=m;else hi=m}
-  const i=Math.max(0,Math.min(n-2,lo)),j=i+1;
-  const P=(k:number)=>[c.x[k],c.y[k],c.z[k]];
-  const vel=(k:number)=>{const a=Math.max(0,k-1),b=Math.min(n-1,k+1);const dt=Math.max(1e-3,t[b]-t[a]);return [(c.x[b]-c.x[a])/dt,(c.y[b]-c.y[a])/dt,(c.z[b]-c.z[a])/dt]};
-  if(D>t[n-1]){const p=P(n-1),v=vel(n-1),dt=Math.min(1,D-t[n-1]);
-   return {x:p[0]+v[0]*dt,y:p[1]+v[1]*dt,z:p[2],vx:v[0],vy:v[1],flag:D-t[n-1]<=1?'extrapolated':'stale'}}
-  const h=t[j]-t[i];if(h>2.5){const p=P(i);return {x:p[0],y:p[1],z:p[2],vx:0,vy:0,flag:'stale'}}
-  const u=Math.max(0,Math.min(1,(D-t[i])/h)),u2=u*u,u3=u2*u;
-  const h00=2*u3-3*u2+1,h10=u3-2*u2+u,h01=-2*u3+3*u2,h11=u3-u2;
-  const d00=6*u2-6*u,d10=3*u2-4*u+1,d01=-6*u2+6*u,d11=3*u2-2*u;
-  const p0=P(i),p1=P(j),m0=vel(i),m1=vel(j);const out=[0,0,0],dv=[0,0];
-  for(let k=0;k<3;k++){out[k]=h00*p0[k]+h10*h*m0[k]+h01*p1[k]+h11*h*m1[k];if(k<2)dv[k]=(d00*p0[k]+d10*h*m0[k]+d01*p1[k]+d11*h*m1[k])/h}
-  return {x:out[0],y:out[1],z:out[2],vx:dv[0],vy:dv[1],flag:'ok'}}
 }
 
 export async function fetchSamples(base:string,t0:number,t1:number,source:string,step:number,signal?:AbortSignal):Promise<Buffer>{
  const r=await fetch(`${base}?t0=${t0.toFixed(3)}&t1=${t1.toFixed(3)}&source=${source}&step=${step}`,{signal});
  if(!r.ok){let d='';try{d=(await r.json()).detail}catch{d=r.statusText}throw new Error(d||'No samples')}
  return new Buffer(await r.json());
-}
-
-/** Every car's pose at instant D. Pure: depends only on D, the buffer and the track (hints only speed up searches). */
-export function poses(buf:Buffer,track:TrackCurve,D:number,hints:Map<string,number>,lastHeading:Map<string,number>,
- correction:Map<string,{v:number;at:number}>,wallNow:number,lines:LinesMode='recon'):Map<string,Pose>{
- const out=new Map<string,Pose>();
- // Reconstructed lines: shift along the track normal at the car (never along the lap: order and gaps stay recorded).
- const lateral=(p:Pose,nx:number,ny:number)=>{if(lines!=='recon')return p;const r=buf.reconAt(p.num,D);if(!r||(!r.q&&Math.abs(r.o)<0.01))return p;
-  p.x+=nx*r.o;p.y+=ny*r.o;p.offset=r.o;p.lateral='recon';p.uncertain=!!(r.q&2);p.grid=!!(r.q&4);
-  if(p.speed>2)p.h+=Math.atan2(r.v,Math.max(8,p.speed));return p};
- if(buf.source==='recorded'){
-  for(const num of buf.rec.keys()){const r=buf.recAt(num,D);if(!r)continue;
-   const near=track.nearest(r.x,r.y,hints.get(num)??-1);hints.set(num,near.i);
-   const sp=Math.hypot(r.vx,r.vy);let h=lastHeading.get(num)??track.at(near.d).h;if(sp>3)h=Math.atan2(r.vy,r.vx);lastHeading.set(num,h);
-   // Height from the measured circuit under the car (the per-sample z is noisier than the track's).
-   const pose:Pose={num,x:r.x,y:r.y,z:near.dist<9?track.z[near.i]:r.z,h,d:near.d,lapFrac:near.d/track.length,offTrack:near.dist>9,flag:r.flag,speed:sp,lateral:'source',uncertain:false,grid:false,offset:0};
-   out.set(num,lateral(pose,-track.ty[near.i],track.tx[near.i]))}
- }else{
-  for(const num of buf.est.keys()){const e=buf.estAt(num,D);if(!e)continue;
-   let s=e.s;const c=correction.get(num);if(c){const k=Math.max(0,1-(wallNow-c.at)/700);if(k>0)s+=c.v*k;else correction.delete(num)}
-   const frac=(((s/track.serverLength)%1)+1)%1,d=frac*track.length;const p=track.atLine(d);
-   const e2=buf.estAt(num,D+0.5);const sp=e2?Math.max(0,(e2.s-e.s)/0.5):0;
-   const pose:Pose={num,x:p.x,y:p.y,z:p.z,h:p.h,d,lapFrac:frac,offTrack:false,flag:e.f===0?'ok':e.f===1?'extrapolated':'stale',speed:sp,lateral:'source',uncertain:false,grid:false,offset:0};
-   out.set(num,lateral(pose,-Math.sin(p.h),Math.cos(p.h)))}
- }
- return out;
 }
 
 /** Nearest car physically ahead / behind on the circuit (by where the cars are, not by classification). */

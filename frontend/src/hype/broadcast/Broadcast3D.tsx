@@ -43,6 +43,8 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
  const [hud,setHud]=useState<Hud|null>(null);
  const [preview,setPreview]=useState(()=>store.get('preview-models','0')==='1');
  const [lines,setLines]=useState<'recon'|'raw'>(()=>store.get('lines','recon')==='raw'?'raw':'recon');
+ // Smooth reconciled motion (default) or the raw source target every frame (diagnosis): per viewer.
+ const [motion,setMotion]=useState<'smooth'|'raw'>(()=>store.get('motion','smooth')==='raw'?'raw':'smooth');
  const [fs,setFs]=useState<'off'|'native'|'fallback'>('off');
  const [active,setActive]=useState(true);
  const [field,setField]=useState<Record<string,TimingRow>>({});
@@ -71,6 +73,7 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
  useEffect(()=>{eng.current?.setMode(mode);store.set('camera',mode)},[mode]);
  useEffect(()=>{eng.current?.setPreview(preview);store.set('preview-models',preview?'1':'0')},[preview]);
  useEffect(()=>{eng.current?.setLines(lines);store.set('lines',lines)},[lines]);
+ useEffect(()=>{eng.current?.setMotionMode(motion);store.set('motion',motion)},[motion]);
 
  // ---------------------------------------------------------------- fullscreen
  const isFs=fs!=='off';
@@ -199,6 +202,10 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
     {([['recon','Reconstructed racing lines','Separates cars the feed puts on one line (lateral placement only; timing, order and gaps unchanged)'],['raw','Raw positions','Exactly what the position source says']] as const).map(([k,l,d])=>
      <button type="button" key={k} className={lines===k?'on':''} aria-pressed={lines===k} title={d} onClick={()=>setLines(k)}>{isFs?(k==='recon'?'Reconstructed':'Raw'):l}</button>)}
    </div>
+   {!isFs&&<div className="rhx-seg is-inline" role="group" aria-label="Motion">
+    {([['smooth','Smooth motion','Cars keep driving between timing updates; late corrections change their speed slightly instead of moving them back'],['raw','Raw motion','The position source at every frame, without reconciliation (for comparison)']] as const).map(([k,l,d])=>
+     <button type="button" key={k} className={motion===k?'on':''} aria-pressed={motion===k} title={d} onClick={()=>setMotion(k)}>{l}</button>)}
+   </div>}
    {!isFs&&hud?.models.previewAvailable&&<button type="button" className={'rhx-b3d-previewbtn'+(preview?' on':'')} aria-pressed={preview} onClick={()=>setPreview(v=>!v)}
     title="Show the 2026 chassis and liveries of every constructor on this session's cars (renamed teams mapped, e.g. Kick Sauber to Audi), labelled as a preview">Preview 2026 cars</button>}
    {!isFs&&<small className="rhx-b3d-detail">{info?.ok?<>{info.detail}. Circuit: {info.track.source}.</>:sceneErr?`Scene: ${sceneErr}`:''}

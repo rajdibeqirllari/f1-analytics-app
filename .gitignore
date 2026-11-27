@@ -257,3 +257,6 @@ assets/tts/
 frontend/.build-stage/
 frontend/dist-test/
 frontend/public/design/race-host/
+frontend/dist-motion/
+frontend/dist-motion-before/
+frontend/.build-stage*/

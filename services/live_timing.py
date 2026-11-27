@@ -367,6 +367,7 @@ class Feed:
         self.t0: float | None = None   # replay clock origin (recording time)
         self.paused = False
         self.paused_at: float | None = None
+        self.seq = 0                   # explicit jumps (seek, restart at the end): the 3D view snaps instead of easing
         self._read_new()
         if mode == 'replay':
             self.t0 = self.first_time()
@@ -433,6 +434,7 @@ class Feed:
             self.t0, self.wall0 = t, time.time()
             if self.paused:
                 self.paused_at = t
+            self.seq += 1
             self.state, self.cursor = LiveState(), 0
 
     def set_speed(self, speed: float):
@@ -450,6 +452,7 @@ class Feed:
                 if self.at_end():
                     # Play at the very end starts again from the beginning.
                     self.paused_at = self.first_time()
+                    self.seq += 1
                     self.state, self.cursor = LiveState(), 0
                 self.t0, self.wall0, self.paused = self.paused_at, time.time(), False
 
@@ -476,7 +479,7 @@ class Feed:
             snap = self.state.snapshot(now)
             snap['feed'] = dict(mode=self.mode, file=self.path.name, speed=self.speed, paused=self.paused,
                                 start=self.first_time(), end=self.last_time(), clock=now, messages=len(self.events),
-                                ended=self.at_end(), growing=self.growing(),
+                                ended=self.at_end(), growing=self.growing(), seq=self.seq,
                                 updated=self.path.stat().st_mtime if self.path.exists() else None)
             return snap
 

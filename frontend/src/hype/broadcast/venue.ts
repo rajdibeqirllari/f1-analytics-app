@@ -50,7 +50,14 @@ export class Venue{
   const lat=((p.x-this.cx[best])*-ty+(p.y-this.cy[best])*tx)/l;return {i:best,dist:Math.sqrt(bd),lat}}
 
  /** Road surface height (scene z) under a scene point: the asphalt is flat across, so the station height. */
- heightAt(x:number,y:number,key=''){const q=this.nearest(x,y,key);return this.cz[q.i]+this.align!.dz}
+ heightAt(x:number,y:number,key=''){const q=this.nearest(x,y,key);const p=this.toAsset(x,y),n=this.n,i=q.i;
+  // continuous along the road: interpolated on the nearer neighbouring segment (the nearest station alone stepped the
+  // car's height and its ±3 m pitch at every station, which made the onboard cameras nod)
+  let z=this.cz[i],bd=Infinity;
+  for(const [a,c] of [[(i-1+n)%n,i],[i,(i+1)%n]]){const ax=this.cx[a],ay=this.cy[a],dx=this.cx[c]-ax,dy=this.cy[c]-ay,l2=dx*dx+dy*dy||1e-9;
+   const u=Math.max(0,Math.min(1,((p.x-ax)*dx+(p.y-ay)*dy)/l2)),d=(p.x-ax-dx*u)**2+(p.y-ay-dy*u)**2;
+   if(d<bd){bd=d;z=this.cz[a]+(this.cz[c]-this.cz[a])*u}}
+  return z+this.align!.dz}
 
  /** Places the venue in the scene: exact from the payload's frame offset when there is one, else a rigid fit; then
   * checks it against the scene's centreline and landmarks. Returns false (and the reason) when it does not line up. */
