@@ -420,7 +420,9 @@ export class BroadcastEngine{
     // steer with the circuit's curvature at this point (the feed has no steering data)
     const a2=tr.at(p.d+6),b2=tr.at(p.d-6);let dh=a2.h-b2.h;dh=(dh+Math.PI*3)%(Math.PI*2)-Math.PI;const st=THREE.MathUtils.clamp(Math.atan(3.4*dh/12)*1.15,-0.35,0.35);
     for(const s of car.steer)s.rotation.y=st;
-    const dist=car.group.position.distanceTo(this.camera.position);const hi=dist<70||(num===sel&&this.mode!=='broadcast');
+    // detailed model (livery decals) by on-screen size, not raw distance: zoomed Broadcast cameras sit 100-300 m away
+    const dist=car.group.position.distanceTo(this.camera.position);const zoom=Math.max(1,Math.tan(THREE.MathUtils.degToRad(23))/Math.tan(THREE.MathUtils.degToRad(this.camera.fov/2)));
+    const hi=dist/zoom<70||(num===sel&&this.mode!=='broadcast');
     if(car.lod[0])car.lod[0].visible=hi;if(car.lod[1])car.lod[1].visible=!hi}
    else{const spin=-(p.s%1000)/0.36;for(const w of car.wheels)w.rotation.z=spin}
    const own=num===sel&&this.mode!=='broadcast';car.helmet.visible=!(own&&this.mode==='cockpit');car.label.visible=!own;
@@ -440,7 +442,7 @@ export class BroadcastEngine{
   const me=sel?all.get(sel):undefined;
   if(me)this.lastSel=me;
   this.placeCamera(me||null,all,sel,tr,now);
-  if(this.venue){this.venue.updateLod(this.camera.position);
+  if(this.venue){this.venue.updateLod(this.camera.position,Math.tan(THREE.MathUtils.degToRad(23))/Math.tan(THREE.MathUtils.degToRad(this.camera.fov/2)));
    const f=me?W(me.x,me.y,this.venue.heightAt(me.x,me.y,me.num)):this.camera.position.clone();
    this.key.target.position.copy(f);this.key.position.copy(f).add(new THREE.Vector3(-34,62,22));this.key.target.updateMatrixWorld()}
   const dtf=now-this.lastFrame;this.lastFrame=now;if(dtf>0&&dtf<1000){this.frameTimes.push(dtf);if(this.frameTimes.length>600)this.frameTimes.shift()}

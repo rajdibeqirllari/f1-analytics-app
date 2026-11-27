@@ -80,7 +80,9 @@ export class Venue{
   void sc;void L;
   if(a.median>8)return {ok:false,why:`The ${m.name} model is ${a.median.toFixed(1)} m away from this session's circuit, so it is not shown.`};
   this.root.position.copy(W(a.dx,a.dy,a.dz));this.root.rotation.set(0,a.rot,0);this.root.updateMatrixWorld(true);
-  for(const d2 of this.detail)d2.c.copy(d2.obj.getWorldPosition(new THREE.Vector3()));
+  // distance-hiding centre = the mesh's own bounding-sphere centre in the world (its origin can be hundreds of metres
+  // from the geometry: kerbs right next to the car were hidden, showing the painted strip under them)
+  for(const d2 of this.detail){const m=d2.obj as THREE.Mesh;const bs=m.geometry?.boundingSphere;d2.c.copy(bs?d2.obj.localToWorld(bs.center.clone()):d2.obj.getWorldPosition(new THREE.Vector3()))}
   return {ok:true,why:''}}
 
  /** Rigid 2D fit (rotation + translation) of the asset centreline to the scene curve: ICP from a coarse search. */
@@ -106,7 +108,9 @@ export class Venue{
   return this.align}
 
  /** Shows fine detail (fences, boards, kerb ribs) only near the camera. */
- updateLod(cam:THREE.Vector3){for(const d of this.detail){const v=d.c.distanceTo(cam)-d.r<d.max;if(d.obj.visible!==v)d.obj.visible=v}}
+ /** zoom: how much the camera magnifies vs a 46° view (Broadcast cameras sit far away with a narrow field of view, so
+  * raw distance hid kerbs that filled the screen; the distance is scaled to the size things appear on screen). */
+ updateLod(cam:THREE.Vector3,zoom=1){for(const d of this.detail){const v=(d.c.distanceTo(cam)-d.r)/Math.max(1,zoom)<d.max;if(d.obj.visible!==v)d.obj.visible=v}}
 
  dispose(){this.root.traverse(o=>{const m=o as THREE.Mesh;m.geometry?.dispose?.();const mat=(m as any).material;if(mat)for(const x of Array.isArray(mat)?mat:[mat]){for(const k of ['map','normalMap','roughnessMap','metalnessMap','emissiveMap','alphaMap'])(x as any)[k]?.dispose?.();x.dispose()}});this.root.removeFromParent()}
 }
