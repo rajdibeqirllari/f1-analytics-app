@@ -201,9 +201,8 @@ explicit approximation, not recovered original recording RPM metadata.
     return audio.astype(np.float32)
 
 
-def render_sample_audio(spec, destination):
-    from scipy.io import wavfile
-    bank=Path(spec['bank'])
+def load_samples(bank):
+    bank=Path(bank)
     profile=SAMPLE_PROFILES.get(bank.parent.name)
     if profile is None:raise ValueError('Sampled audio currently supports Red Bull and Ferrari only.')
     stamp=f'{bank.stat().st_size}-{bank.stat().st_mtime_ns}'
@@ -219,7 +218,12 @@ def render_sample_audio(spec, destination):
         values={}
         for name,(audio,rate) in samples.items():values.update({name:audio,name+'_rate':rate})
         np.savez(cache,**values)
-    audio=synthesize(spec['controls'],samples)
+    return samples
+
+
+def render_sample_audio(spec, destination):
+    from scipy.io import wavfile
+    audio=synthesize(spec['controls'],load_samples(spec['bank']))
     if not np.isfinite(audio).all():raise ValueError('Engine mix contains invalid samples; no WAV was published.')
     wavfile.write(destination,48000,(audio*32767).astype(np.int16))
 

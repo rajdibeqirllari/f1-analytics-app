@@ -42,6 +42,9 @@
 .rhx .rhx-b3d-pick select{background:var(--rhx-raised);color:var(--rhx-ink);border:1px solid var(--rhx-line);border-radius:4px;padding:7px 8px;font:inherit}
 .rhx .rhx-b3d-detail{flex:1 1 320px;color:var(--rhx-muted);font-size:12px;line-height:1.35}
 .rhx .rhx-b3d-bar .rhx-seg button{white-space:nowrap}
+.rhx .rhx-engine-audio{display:flex;align-items:center;gap:8px}
+.rhx .rhx-engine-audio input{width:76px;margin:0;accent-color:#fff}
+.rhx .rhx-engine-audio .rhx-engine-src{font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.7;white-space:nowrap}
 @media (max-width:720px){
  .rhx .rhx-b3d-stage{aspect-ratio:4/3}
  .rhx .rhx-b3d-card{min-width:0;max-width:62%;padding:7px 9px}
@@ -83,10 +86,10 @@ html.rhx-b3d-fs-lock,html.rhx-b3d-fs-lock body{overflow:hidden}
 .rhx .rhx-b3d.is-fs .rhx-b3d-fsbtn,.rhx .rhx-b3d.is-fs .rhx-b3d-camtag{transition:opacity .35s ease}
 .rhx .rhx-b3d.is-fs.is-idle .rhx-b3d-bar,.rhx .rhx-b3d.is-fs.is-idle .rhx-b3d-fsbtn{opacity:0;pointer-events:none}
 .rhx .rhx-b3d.is-fs.is-idle{cursor:none}
-.rhx .rhx-b3d.is-fs .rhx-b3d-source{top:12px;right:150px;padding:4px 8px;background:rgba(6,9,12,.55);border-radius:4px;max-width:34%}
+.rhx .rhx-b3d.is-fs .rhx-b3d-source{top:46px;right:18px;transition:opacity .35s ease;padding:4px 8px;background:rgba(6,9,12,.55);border-radius:4px;max-width:34%}
 .rhx .rhx-b3d.is-fs .rhx-b3d-source b{font-size:12px}
 .rhx .rhx-b3d.is-fs .rhx-b3d-source small{font-size:10.5px}
-.rhx .rhx-b3d.is-fs .rhx-b3d-camtag{left:auto;right:18px;bottom:auto;top:52px}
+.rhx .rhx-b3d.is-fs .rhx-b3d-camtag{left:auto;right:18px;bottom:auto;top:14px}
 .rhx .rhx-b3d.is-fs .rhx-b3d-legal{left:14px;right:auto;bottom:6px;font-size:10px;opacity:.7}
 .rhx .rhx-b3d.is-fs .rhx-b3d-status{left:50%;transform:translateX(-50%)}
 
@@ -148,4 +151,84 @@ html.rhx-b3d-fs-lock,html.rhx-b3d-fs-lock body{overflow:hidden}
  .rhx .rhx-b3d.is-fs .rhx-bradio{right:10px;bottom:calc(56px + min(28vh,300px) + 8px)}
 }
 .rhx .rhx-b3d.is-fs .rhx-b3d-preview-tag{top:10px;max-width:calc(100% - 640px);font-size:10.5px;padding:4px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media (max-height:800px){.rhx .rhx-b3d.is-fs .rhx-b3d-preview-tag{max-width:calc(100% - 560px);font-size:9.5px}.rhx .rhx-b3d.is-fs .rhx-b3d-source{right:110px}}
+@media (max-height:800px){.rhx .rhx-b3d.is-fs .rhx-b3d-preview-tag{max-width:calc(100% - 560px);font-size:9.5px}.rhx .rhx-b3d.is-fs .rhx-b3d-source{right:10px;top:40px}
+ .rhx .rhx-b3d.is-fs .rhx-b3d-camtag{right:10px;top:10px}.rhx .rhx-b3d.is-fs .rhx-b3d-fsbtn.is-exit{right:10px;bottom:16px}}
+
+/* left column in fullscreen: tower on top, AI commentary feed at the bottom (see-through so it doesn't hide the picture) */
+.rhx .rhx-bleft{position:absolute;left:18px;top:18px;bottom:28px;z-index:5;display:flex;flex-direction:column;align-items:flex-start;gap:12px;pointer-events:none}
+.rhx .rhx-bleft>*{pointer-events:auto}
+.rhx .rhx-bleft .rhx-bt{position:static;flex:0 0 auto;max-height:100%}
+.rhx .rhx-bcomm{margin-top:auto;flex:0 1 auto;min-height:0;width:min(30vw,420px);overflow:hidden;border-radius:4px;
+ background:rgba(8,11,15,.42);backdrop-filter:blur(3px);color:#eef2f5}
+.rhx .rhx-bcomm ol{list-style:none;margin:0;padding:0}
+.rhx .rhx-bcomm li{display:grid;grid-template-columns:54px 1fr;gap:8px;padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.06);opacity:.72}
+.rhx .rhx-bcomm li.is-new{opacity:1;border-left:3px solid #e10600;padding-left:9px;background:linear-gradient(90deg,rgba(225,6,0,.16),transparent 70%)}
+.rhx .rhx-bcomm time{font:600 11.5px/1.5 var(--rhx-body,Barlow),sans-serif;color:rgba(238,242,245,.6);font-variant-numeric:tabular-nums}
+.rhx .rhx-bcomm p{margin:0;font:600 13px/1.35 var(--rhx-body,Barlow),sans-serif;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.rhx .rhx-bcomm li.is-big p{font-weight:700}
+.rhx .rhx-bcomm .tags{display:flex;gap:6px;margin-top:4px}
+.rhx .rhx-bcomm .tags b{font:800 10.5px/1 var(--rhx-display,'Big Shoulders Display'),sans-serif;letter-spacing:.06em;padding:2px 5px 2px 6px;border-left:3px solid var(--team);background:rgba(255,255,255,.08)}
+.rhx .rhx-b3d.is-fs.is-idle .rhx-bcomm{background:rgba(8,11,15,.32)}
+@media (max-height:800px){.rhx .rhx-b3d.is-fs .rhx-bleft{left:10px;top:10px;bottom:22px;gap:8px}
+ .rhx .rhx-bcomm li{padding:5px 10px;grid-template-columns:48px 1fr}.rhx .rhx-bcomm p{font-size:12px}}
+
+/* fullscreen: Exit sits bottom right under the map (where "Fullscreen broadcast" is outside fullscreen), camera tag
+   top right; the data-source badge shows with the controls and hides with them, so the stream picture stays clean
+   (the footer always says it is a reconstruction) */
+.rhx .rhx-b3d.is-fs .rhx-b3d-fsbtn.is-exit{top:auto;bottom:22px;right:18px}
+.rhx .rhx-b3d.is-fs.is-idle .rhx-b3d-source{opacity:0}
+@media (max-height:800px){.rhx .rhx-b3d.is-fs .rhx-b3d-fsbtn.is-exit{right:10px;bottom:16px}}
+
+/* ---------------- session graphics (overlay.ts): logo, session card + flag banner, lap card, turn label ---------------- */
+.rhx .rhx-blogo{position:absolute;right:14px;top:10px;height:26px;width:auto;z-index:6;opacity:.92;pointer-events:none;filter:drop-shadow(0 1px 3px rgba(0,0,0,.6))}
+.rhx .rhx-b3d-source{top:46px}
+.rhx .rhx-b3d.is-fs .rhx-blogo{right:18px;top:12px;height:34px}
+.rhx .rhx-b3d.is-fs .rhx-b3d-camtag{top:56px}
+.rhx .rhx-b3d.is-fs .rhx-b3d-source{top:88px}
+.rhx .rhx-b3d.is-fs .rhx-b3d-pittag{top:122px}
+.rhx .rhx-bsess{position:absolute;left:18px;top:18px;z-index:6;width:232px;pointer-events:none;font-family:var(--rhx-display);border-radius:4px;overflow:hidden;
+ background:rgba(8,11,15,.86);box-shadow:0 2px 10px rgba(0,0,0,.35)}
+.rhx .rhx-bsess.is-embedded{left:50%;top:12px;transform:translateX(-50%);width:auto;min-width:170px}
+.rhx .rhx-bsess .row{display:flex;align-items:stretch;height:34px}
+.rhx .rhx-bsess .ph{display:flex;align-items:center;padding:0 10px;background:#e10600;color:#fff;font-weight:800;font-size:18px;letter-spacing:.04em}
+.rhx .rhx-bsess .clk{flex:1;display:flex;align-items:center;justify-content:flex-end;padding:0 12px;font-weight:800;font-size:22px;color:#fff;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.rhx .rhx-bsess .clk em{font-style:normal;margin-left:6px}
+.rhx .rhx-bsess .flag{padding:5px 10px;font-weight:800;font-size:14px;letter-spacing:.06em;text-align:center}
+.rhx .rhx-bsess .flag.is-yellow{background:#ffd23f;color:#111}
+.rhx .rhx-bsess .flag.is-double{background:repeating-linear-gradient(135deg,#ffd23f 0 14px,#f5b800 14px 28px)}
+.rhx .rhx-bsess .flag.is-red{background:#e10600;color:#fff}
+.rhx .rhx-bsess .flag.is-sc{background:#f0aa14;color:#111}
+.rhx .rhx-b3d.is-fs .rhx-bleft{top:calc(18px + 46px)}
+.rhx .rhx-b3d.is-fs .rhx-bsess:has(.flag)~.rhx-bleft{top:calc(18px + 74px)}
+/* practice / qualifying tower column */
+.rhx .rhx-bt li.is-p1 .int{color:#fff;font-weight:800}
+.rhx .rhx-bt li.is-notime .int{color:rgba(238,242,245,.55);font-weight:600}
+.rhx .rhx-bt li .pitb{font-style:normal;margin-left:6px;padding:0 4px;border-radius:2px;background:#ffd23f;color:#111;font-size:10px;font-weight:800;letter-spacing:.04em;vertical-align:1px}
+/* followed driver's lap card */
+.rhx .rhx-blap{position:absolute;left:14px;bottom:64px;z-index:6;width:300px;font-family:var(--rhx-display);background:rgba(8,11,15,.88);border-radius:4px;overflow:hidden;
+ box-shadow:0 2px 12px rgba(0,0,0,.4);pointer-events:none;border-left:4px solid var(--team)}
+.rhx .rhx-blap.is-fs{left:calc(18px + 232px + 16px);bottom:74px}
+.rhx .rhx-blap.is-fs.has-comm{left:calc(18px + min(30vw,420px) + 16px)}
+.rhx .rhx-blap header{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px 0 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.rhx .rhx-blap header .pos{display:flex;align-items:center;justify-content:center;width:32px;align-self:stretch;background:#e10600;color:#fff;font-weight:800;font-size:18px}
+.rhx .rhx-blap header b{flex:1;font-size:20px;font-weight:800;letter-spacing:.03em;color:#fff}
+.rhx .rhx-blap .times{display:flex;align-items:center;justify-content:space-between;padding:6px 12px 4px}
+.rhx .rhx-blap .times strong{font-size:30px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums}
+.rhx .rhx-blap .times strong.is-del{text-decoration:line-through;color:rgba(255,255,255,.6)}
+.rhx .rhx-blap .times span{display:flex;flex-direction:column;align-items:flex-end;line-height:1.05}
+.rhx .rhx-blap .times em{font-style:normal;font-size:17px;font-weight:700;color:#e8edf2;font-variant-numeric:tabular-nums}
+.rhx .rhx-blap .times small{font-size:12px;font-weight:700;letter-spacing:.06em;color:rgba(232,237,242,.7)}
+.rhx .rhx-blap .sec{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;list-style:none;margin:0;padding:0 8px 8px}
+.rhx .rhx-blap .sec li{position:relative;padding-top:6px;font-size:12px;font-weight:700;letter-spacing:.06em;color:rgba(232,237,242,.65)}
+.rhx .rhx-blap .sec li::before{content:'';position:absolute;left:0;right:0;top:0;height:3px;border-radius:1px;background:rgba(255,255,255,.18)}
+.rhx .rhx-blap .sec li.is-purple::before{background:#b04cf0}.rhx .rhx-blap .sec li.is-purple{color:#d9a6ff}
+.rhx .rhx-blap .sec li.is-green::before{background:#23c552}.rhx .rhx-blap .sec li.is-green{color:#7fe3a0}
+.rhx .rhx-blap .sec li.is-yellow::before{background:#ffd23f}.rhx .rhx-blap .sec li.is-yellow{color:#ffe68a}
+.rhx .rhx-blap .del{display:block;padding:0 12px 6px;color:#ff8a8a;font:600 11px var(--rhx-body,Barlow),sans-serif}
+.rhx .rhx-blap .ty{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;border:2px solid #888;color:#fff}
+.rhx .rhx-blap .ty.t-S{border-color:#e10600}.rhx .rhx-blap .ty.t-M{border-color:#ffd23f}.rhx .rhx-blap .ty.t-H{border-color:#eee}.rhx .rhx-blap .ty.t-I{border-color:#23c552}.rhx .rhx-blap .ty.t-W{border-color:#2a7fff}
+/* turn label near the map */
+.rhx .rhx-bturn{position:absolute;right:14px;bottom:70px;z-index:6;padding:4px 10px;border-radius:3px;background:rgba(8,11,15,.82);font-family:var(--rhx-display);font-weight:700;font-size:15px;
+ letter-spacing:.08em;color:rgba(238,242,245,.8);pointer-events:none}
+.rhx .rhx-bturn b{font-size:22px;color:#fff;margin-left:4px}
+.rhx .rhx-bturn.is-fs{right:calc(18px + min(30vw,440px) + 12px);bottom:74px}

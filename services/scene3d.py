@@ -205,7 +205,7 @@ def track_from_outline(outline: dict) -> Track:
     x, y = (x - mx) * scale, (y - my) * scale
     z = np.asarray(outline['z'], float) if outline.get('z') else None
     frame = None
-    if outline.get('frame') == 'f1' and not outline.get('rotation'):
+    if outline.get('frame') == 'f1':      # `rotation` only turns the 2D map on the page, never these coordinates
         frame = (mx * scale, my * scale, float(outline.get('z_offset') or 0.0))
     edges = None
     if outline.get('edges'):
@@ -248,6 +248,19 @@ class Timeline:
         # in the pit lane = the car crossing the control line inside the pit lane)
         self.pit_ev: dict[str, list[tuple[float, str]]] = {}
         self._visits: dict[str, tuple[int, list[dict]]] = {}
+        # Session graphics (3D Broadcast overlay), on the recording's own timestamps (None = keyframe before the data):
+        self.clock_ev: list[tuple] = []          # (ts, anchor utc ts, remaining s, extrapolating)
+        self.part_ev: list[tuple] = []           # (ts, SessionPart)
+        self.flag_ev: list[tuple] = []           # (ts, track state, [(marshal sector, double)])
+        self.lapcount_ev: list[tuple] = []       # (ts, current lap, total laps)
+        self.tyre_ev: dict[str, list[tuple]] = {}    # num -> (ts, compound)
+        self.sec_ev: dict[str, list[tuple]] = {}     # num -> (ts, sector index, value, personal best, session best)
+        self.lap_ev: dict[str, list[tuple]] = {}     # num -> (ts, lap time, personal best, session best)
+        self.lapstart: dict[str, list[float]] = {}  # num -> timing-line crossings (a new lap starts)
+        self.deleted: list[tuple] = []           # (ts, num, deleted lap time or None)
+        self.status_ev: list[tuple] = []         # (ts, SessionStatus)
+        self._rcm: dict[str, dict] = {}
+        self._track = '1'
 
     def update(self, events: list) -> None:
         for i in range(self.upto, len(events)):
@@ -261,11 +274,38 @@ class Timeline:
                         self.drivers[num] = lt.merge(self.drivers.get(num), _copy(d))
             elif topic == 'SessionInfo' and isinstance(data, dict):
                 self.session = lt.merge(self.session, _copy(data))
-            elif topic == 'LapCount' and isinstance(data, dict) and data.get('TotalLaps'):
-                self.total_laps = lt._int(data.get('TotalLaps'))
+            elif topic == 'ExtrapolatedClock' and isinstance(data, dict) and data.get('Utc') and data.get('Remaining'):
+                self.clock_ev.append((ts, lt.parse_ts(data['Utc']), lt.clock_seconds(data.get('Remaining')), bool(data.get('Extrapolating'))))
+            elif topic == 'SessionStatus' and isinstance(data, dict) and data.get('Status'):
+                self.status_ev.append((ts, str(data['Status'])))
+            elif topic == 'TrackStatus' and isinstance(data, dict) and data.get('Status') is not None:
+                self._track = str(data['Status'])
+                self._flags(ts)
+            elif topic == 'RaceControlMessages' and isinstance(data, dict):
+                msgs = data.get('Messages')
+                items = msgs.items() if isinstance(msgs, dict) else enumerate(msgs or [])
+                for k, m in items:
+                    if isinstance(m, dict):
+                        key = str(k) if isinstance(msgs, dict) else str(len(self._rcm))
+                        self._rcm[key] = m
+                        self._deleted(ts, m)
+                self._flags(ts)
+            elif topic == 'LapCount' and isinstance(data, dict):
+                if data.get('TotalLaps'):
+                    self.total_laps = lt._int(data.get('TotalLaps'))
+                prev = self.lapcount_ev[-1] if self.lapcount_ev else (None, None, None)
+                self.lapcount_ev.append((ts, lt._int(data.get('CurrentLap')) or prev[1], lt._int(data.get('TotalLaps')) or prev[2]))
+            elif topic == 'TimingAppData' and isinstance(data, dict):
+                for num, ln in (data.get('Lines') or {}).items():
+                    st = (ln or {}).get('Stints') if isinstance(ln, dict) else None
+                    items = st.items() if isinstance(st, dict) else enumerate(st or [])
+                    for _, stint in items:
+                        if isinstance(stint, dict) and stint.get('Compound'):
+                            self.tyre_ev.setdefault(num, []).append((ts, str(stint['Compound']).upper()))
             elif topic == 'TimingData' and isinstance(data, dict):
                 if data.get('SessionPart') is not None:
                     self.part = data.get('SessionPart')
+                    self.part_ev.append((ts, lt._int(data.get('SessionPart'))))
                 for num, delta in (data.get('Lines') or {}).items():
                     if isinstance(delta, dict):
                         self._line(num, _copy(delta), ts)
@@ -312,11 +352,25 @@ class Timeline:
                     cross.append((ts, laps_before, 'sec', si))
         merged = lt.merge(cur, delta)
         self.lines[num] = merged
+        if ts is not None:          # sector / lap times as the timing screen shows them (with their purple / green flags)
+            secs = delta.get('Sectors')
+            items = secs.items() if isinstance(secs, dict) else enumerate(secs or [])
+            msecs = lt._as_list(merged.get('Sectors'))
+            for si, sec in items:
+                si = int(si)
+                if isinstance(sec, dict) and sec.get('Value') and si < 3:
+                    m = msecs[si] if si < len(msecs) and isinstance(msecs[si], dict) else sec
+                    self.sec_ev.setdefault(num, []).append((ts, si, sec['Value'], bool(m.get('PersonalFastest')), bool(m.get('OverallFastest'))))
+            last = delta.get('LastLapTime')
+            if isinstance(last, dict) and last.get('Value'):
+                m = merged.get('LastLapTime') or {}
+                self.lap_ev.setdefault(num, []).append((ts, last['Value'], bool(m.get('PersonalFastest')), bool(m.get('OverallFastest'))))
         laps_after = lt._int(merged.get('NumberOfLaps')) or 0
         if ts is not None and laps_after > laps_before:
             # The feed counts the in-lap when the car leaves the pit lane (NumberOfLaps rises with PitOut): that is not a
             # crossing of the line on the circuit (the car is at the pit exit), so it is kept out of the track anchors.
             cross.append((ts, laps_after, 'pitline' if pit_out_msg else 'line', None))
+            self.lapstart.setdefault(num, []).append(ts)
             lap_time = lt.clock_seconds((merged.get('LastLapTime') or {}).get('Value'))
             self.laps.setdefault(num, []).append((ts, lap_time))
         if not self.seg_counts:
@@ -326,8 +380,14 @@ class Timeline:
                 self.seg_counts = counts
         if ts is not None:
             gap, interval = lt._gaps(merged, self.part)
+            best = (merged.get('BestLapTime') or {}).get('Value') or None
+            if self.part and isinstance(merged.get('BestLapTimes'), (list, dict)):
+                parts = lt._as_list(merged.get('BestLapTimes'))
+                if len(parts) >= int(self.part):
+                    best = (parts[int(self.part) - 1] or {}).get('Value') or None     # this qualifying part's best only
             row = (ts, lt._int(merged.get('Position')), laps_after, interval, gap, bool(merged.get('InPit')),
-                   bool(merged.get('Retired')), bool(merged.get('Stopped')), bool(merged.get('KnockedOut')))
+                   bool(merged.get('Retired')), bool(merged.get('Stopped')), bool(merged.get('KnockedOut')),
+                   best, (merged.get('LastLapTime') or {}).get('Value') or None)
             st = self.state.setdefault(num, [])
             if not st or st[-1][1:] != row[1:]:
                 st.append(row)
@@ -377,6 +437,23 @@ class Timeline:
         if kind == 'sec':
             return sum(counts[:key + 1]) / total
         return None
+
+    def _flags(self, ts):
+        """Flag state after a TrackStatus / race-control change: track state + marshal sectors under yellow."""
+        state = lt.TRACK_STATUS.get(self._track, ('green', ''))[0]
+        order = sorted(self._rcm, key=lambda x: int(x) if x.isdigit() else 0)
+        yellows, _ = lt.active_yellows([self._rcm[k] for k in order])
+        if self._track == '1':
+            yellows = []                     # all clear on the timing feed: no sector is under yellow any more
+        row = (ts, state, [(y['sector'], y['double']) for y in yellows])
+        if not self.flag_ev or self.flag_ev[-1][1:] != row[1:]:
+            self.flag_ev.append(row)
+
+    def _deleted(self, ts, m: dict):
+        import re
+        r = re.search(r'CAR (\d+) \(\w+\) (?:TIME (\d+:\d+\.\d+) DELETED|LAP DELETED)', str(m.get('Message') or ''))
+        if r:
+            self.deleted.append((ts, r.group(1), r.group(2)))
 
     def pit_visits(self, num: str) -> list[dict]:
         """The car's pit-lane visits from the timing feed alone, in order:
@@ -718,6 +795,41 @@ def pit_lane_from(rec: Recorded, tl: Timeline) -> list[list[float]] | None:
     return None
 
 
+# ------------------------------------------------------------------ session graphics (3D Broadcast overlay)
+
+def overlay_payload(tl: Timeline, t0: float, t1: float) -> dict:
+    """What the broadcast graphics need around [t0, t1], on the recording's own timestamps (absolute session seconds;
+    None = before the data): the session clock anchors (ExtrapolatedClock), qualifying parts, session status, flag state
+    (track status + marshal sectors under yellow), lap count, tyres, and per driver the sector / lap times with their
+    personal (green) / session (purple) best flags, the timing-line crossings that start a lap and deleted laps. The
+    browser evaluates all of it at the displayed instant, the same instant as the cars."""
+    def win(ev, back=0.0):
+        out, prev = [], None
+        for e in ev:
+            t = e[0]
+            if t is None or t <= t0 - back:
+                prev = e
+            elif t <= t1:
+                out.append(e)
+        return ([prev] if prev is not None else []) + out
+
+    def r3(v):
+        return None if v is None else round(float(v), 3)
+    nums = set(tl.crossings) | set(tl.sec_ev) | set(tl.lap_ev)
+    return dict(
+        clock=[[r3(t), r3(a), r, bool(x)] for t, a, r, x in tl.clock_ev],
+        parts=[[r3(t), p] for t, p in tl.part_ev],
+        status=[[r3(t), st] for t, st in tl.status_ev],
+        flags=[[r3(t), st, [[a, bool(b)] for a, b in y]] for t, st, y in tl.flag_ev],
+        lapcount=[[r3(t), c, n] for t, c, n in win(tl.lapcount_ev)],
+        tyres={n: [[r3(t), c] for t, c in win(tl.tyre_ev.get(n, []))] for n in nums if tl.tyre_ev.get(n)},
+        sectors={n: [[r3(t), si, v, bool(pb), bool(ob)] for t, si, v, pb, ob in win(tl.sec_ev.get(n, []), 300)] for n in nums if tl.sec_ev.get(n)},
+        laps={n: [[r3(t), v, bool(pb), bool(ob)] for t, v, pb, ob in win(tl.lap_ev.get(n, []), 600)] for n in nums if tl.lap_ev.get(n)},
+        lapstart={n: [r3(t) for t in tl.lapstart.get(n, []) if t0 - 600 <= t <= t1] for n in nums if tl.lapstart.get(n)},
+        deleted=[[r3(t), n, v] for t, n, v in tl.deleted],
+    )
+
+
 # ------------------------------------------------------------------ pit visits (timing-only cars)
 
 PIT_ANCHOR_WINDOW = 180.0   # seconds before the entry loop / after the exit loop whose track anchors are sent
@@ -779,6 +891,7 @@ class SceneManager:
         self.tracks: dict[str, Track] = {}
         self.estimators: dict[str, Estimator] = {}
         self.recorded: dict[str, Any] = {}    # session id -> Recorded | dict(status=...)
+        self.telemetry: dict[str, Any] = {}   # session id -> engine_telemetry.Telemetry | dict(status=...)
         self._pits: dict[str, Any] = {}
 
     def _sync(self, feed) -> Timeline:
@@ -841,12 +954,45 @@ class SceneManager:
         threading.Thread(target=work, daemon=True).start()
         return state
 
+    def _telemetry_for(self, sid: str, rec: 'Recorded') -> Any:
+        """Engine telemetry (OpenF1 car_data, sync-checked against the same session's positions) for the cars with an
+        engine-sound profile; loads in the background once the recorded positions are there."""
+        import time as _time
+        with self.lock:
+            hit = self.telemetry.get(sid)
+            stale = (hit is not None and not isinstance(hit, dict) and any(not q.get('ok') for q in hit.quality.values())
+                     and _time.time() - getattr(hit, 'loaded_at', 0) > 600 and not getattr(hit, 'retrying', False))
+            if hit is not None and not stale:
+                return hit
+            if stale:
+                hit.retrying = True        # keep serving what works; retry the failed drivers (e.g. OpenF1 401 on race weekends)
+            state = hit if stale else dict(status='loading')
+            if not stale:
+                self.telemetry[sid] = state
+
+        def work():
+            from services import engine_telemetry
+            try:
+                tel: Any = engine_telemetry.load(rec)
+                tel.loaded_at = _time.time()
+            except Exception as exc:
+                tel = state if not isinstance(state, dict) else dict(status='unavailable', reason=f'No engine telemetry: {str(exc)[:200]}')
+                if not isinstance(tel, dict):
+                    tel.retrying, tel.loaded_at = False, _time.time()
+            with self.lock:
+                self.telemetry[sid] = tel
+        threading.Thread(target=work, daemon=True).start()
+        return state
+
     def describe(self, feed, source: str = 'auto') -> dict[str, Any]:
         tl = self._sync(feed)
         info = tl.session
         meeting = (info.get('Meeting') or {}).get('Name') or ''
+        mt = info.get('Meeting') or {}
+        circ = mt.get('Circuit') or {}
         base = dict(file=feed.path.name, mode=feed.mode, session=dict(meeting=meeting, name=info.get('Name') or '',
-                    year=lt._year(info), type=info.get('Type') or '', start=info.get('StartDate') or ''),
+                    year=lt._year(info), type=info.get('Type') or '', start=info.get('StartDate') or '',
+                    circuit=circ.get('ShortName') or '', circuit_key=circ.get('Key'), location=mt.get('Location') or ''),
                     total_laps=tl.total_laps)
         rec = self._recorded_for(tl, feed) if meeting else dict(status='unavailable', reason='Session not identified yet.')
         recorded_status = ({'status': 'ready', 'provider': rec.session['provider'], 'rate': round(rec.rate, 2),
@@ -925,10 +1071,23 @@ class SceneManager:
             i = max(0, bisect_right([r[0] for r in st], t0) - 1)
             rows = [r for r in st[i:] if r[0] <= t1]
             if rows:
-                timing[num] = [[round(r[0] - t0, 3), r[1], r[2], r[3], r[4], int(r[5]), int(r[6]), int(r[7]), int(r[8])] for r in rows]
+                timing[num] = [[round(r[0] - t0, 3), r[1], r[2], r[3], r[4], int(r[5]), int(r[6]), int(r[7]), int(r[8]), r[9], r[10]] for r in rows]
+        # Engine telemetry for the engine sound: same session, never for a growing live file (see engine_telemetry).
+        engine: dict[str, Any] = dict(status='unavailable', reason='Live session: engine sound is modelled from speed.') if _is_live(feed)             else dict(status='unavailable', reason='No recorded session data for this recording.')
+        if not _is_live(feed) and isinstance(rec, dict) and rec.get('status') == 'loading':
+            engine = dict(status='loading', reason='Waiting for the recorded session data.')
+        if not _is_live(feed) and isinstance(rec, Recorded):
+            tel = self._telemetry_for(sid, rec)
+            if isinstance(tel, dict):
+                engine = tel
+            else:
+                engine = dict(status='ready', **tel.window(t0, t1, t0),
+                              quality={k: {kk: vv for kk, vv in q.items() if kk in ('ok', 'reason', 'corr', 'lag', 'rate')}
+                                       for k, q in tel.quality.items()})
         return dict(key=f"{feed.path.name}|{feed.mode}|{'recorded' if use_rec else 'estimated'}", t0=t0, t1=t1,
                     frontier=frontier, source='recorded' if use_rec else 'estimated',
-                    cars=cars, step=est_step, timing=timing, recon=recon, pits=pits, pit_cal=pit_cal)
+                    cars=cars, step=est_step, timing=timing, recon=recon, pits=pits, pit_cal=pit_cal,
+                    overlay=overlay_payload(tl, t0, t1), engine=engine)
 
     def _estimated_recon(self, tl, track, est, feed, t0, t1, step, frontier):
         """Reconstructed lines for timing-only cars. A finished recording is reconstructed over its whole timeline

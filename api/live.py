@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -24,6 +24,44 @@ _recorder = lt.Recorder(ROOT)
 _commentator = Commentator(ROOT)
 LABELS = FOLDERS['live'] / 'labels.json'   # the owner's names for recordings, and which ones are hidden
 _labels_lock = Lock()
+
+
+@router.get('/api/live/engine-audio/{team}/{name}')
+def engine_audio_asset(request: Request, team: str, name: str):
+    """The local broadcast player loads only prepared loops, never source banks."""
+    if (
+        request.client is None
+        or request.client.host not in {'127.0.0.1', '::1'}
+        or request.url.hostname not in {'localhost', '127.0.0.1', '::1'}
+        or team not in {'ferrari', 'redbull'}
+        or not re.fullmatch(r'profile\.json|(?:on|decel)-[0-3]', name)
+    ):
+        raise HTTPException(404, 'Engine audio is unavailable.')
+    is_profile = name == 'profile.json'
+    path = ROOT / 'assets' / 'sounds' / 'broadcast' / team / (name if is_profile else f'{name}.wav')
+    if not path.is_file():
+        raise HTTPException(404, 'Engine audio is unavailable.')
+    media_type = 'application/json' if is_profile else 'application/octet-stream'
+    return FileResponse(path, media_type=media_type, headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/api/live/engine-audio/{team}/v2/{name}')
+def engine_audio_asset_v2(request: Request, team: str, name: str):
+    """v2 loop ladders (services/broadcast_loops.py, built by scripts/prepare_broadcast_engines.py). Local only."""
+    if (
+        request.client is None
+        or request.client.host not in {'127.0.0.1', '::1'}
+        or request.url.hostname not in {'localhost', '127.0.0.1', '::1'}
+        or team not in {'ferrari', 'redbull'}
+        or not re.fullmatch(r'profile\.json|(?:int_on|int_off|ext_on|ext_off|far_on)-\d{1,2}|idle|wind', name)
+    ):
+        raise HTTPException(404, 'Engine audio is unavailable.')
+    is_profile = name == 'profile.json'
+    path = ROOT / 'assets' / 'sounds' / 'broadcast' / team / 'v2' / (name if is_profile else f'{name}.wav')
+    if not path.is_file():
+        raise HTTPException(404, 'Engine audio is unavailable.')
+    media_type = 'application/json' if is_profile else 'audio/wav'
+    return FileResponse(path, media_type=media_type, headers={'Cache-Control': 'no-store'})
 
 
 def _labels() -> dict:
