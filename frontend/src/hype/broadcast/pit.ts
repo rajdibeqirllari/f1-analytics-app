@@ -23,7 +23,7 @@ export type PitCal={visits:number;transit_min:number|null;line_dt:number|null};
 export type PitPhase='entry'|'lane'|'stopped'|'exit';
 export type PitInfo={phase:PitPhase;reconstructed:true;box:string|null;team:string|null;long:boolean};
 export type PitBoxCfg={team:string;match:string[];slots:{arc:number;x:number;y:number;z?:number;h:number;bay?:number}[]};
-export type PitLaneCfg={loops?:{entry:number;line:number;exit:number};speed_kmh?:number;lanes?:{fast_half:number;work_offset:number;slot_len:number;slot_w:number};boxes?:PitBoxCfg[]};
+export type PitLaneCfg={loops?:{entry:number;line:number;exit:number};wall?:{entry:number;exit:number}|null;speed_kmh?:number;lanes?:{fast_half:number;work_offset:number;slot_len:number;slot_w:number};boxes?:PitBoxCfg[]};
 /** A parking slot: arc along the lane where the car is level with its box, the stop point and heading (scene frame). */
 export type PitSlot={team:string;box:string;mate:number;arc:number;x:number;y:number;h:number;marked:boolean};
 
@@ -31,8 +31,12 @@ export const PIT={
  /** braking into / pulling out of the box (m along the lane) */ dIn:24,dOut:40,
  /** a stop is shown only when the visit is this much longer than driving through (s) */ stopMargin:1.0,
  /** blend between racing line and pit road (m) */ blend:60,
+ /** fully on the lane this far before the pit wall's entry tip / merging only this far after its exit tip (m), and the
+  * lengths of those blends along the circuit */ join:10,entryBlend:100,exitBlend:120,
  /** garage stay: a stop at least this long is labelled as a garage stay (s) */ long:60,
  /** reconciler (late live information only): time constant (s), snap distance (m) */ tau:1.2,snap:250,
+ /** first crossing after the exit that anchors the lead-out: average speed from the exit loop within [vMin, vMax] m/s,
+  * at most maxWrap whole laps further than its lap distance */ vMin:12,vMax:95,maxWrap:1,
 };
 const smooth01=(u:number)=>{const t=Math.max(0,Math.min(1,u));return t*t*(3-2*t)};
 const mod=(a:number,L:number)=>((a%L)+L)%L;
@@ -42,6 +46,7 @@ const norm=(s:unknown)=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').to
 export class PitLane{
  n:number;x:Float64Array;y:Float64Array;tx:Float64Array;ty:Float64Array;ps:Float64Array;pn:Float64Array;su:Float64Array;
  L:number;aIn:number;aLine:number;aOut:number;aDiv:number;aMerge:number;v:number;work:number;slotLen:number;slotW:number;
+ /** pit wall tips (arcs): from the venue (Lusail `pit_lane.wall`), else estimated from where the lane leaves / rejoins */ wallIn:number;wallOut:number;
  boxes:PitBoxCfg[]|null;calibrated:boolean;
  constructor(tr:TrackCurve,pts:{x:number;y:number}[],cfg:PitLaneCfg|null){
   const a0=[0];for(let i=1;i<pts.length;i++)a0.push(a0[i-1]+Math.hypot(pts[i].x-pts[i-1].x,pts[i].y-pts[i-1].y));
@@ -49,6 +54,8 @@ export class PitLane{
   this.x=new Float64Array(n);this.y=new Float64Array(n);let j=0;
   for(let i=0;i<n;i++){const a=Math.min(i,len);while(j<a0.length-2&&a0[j+1]<a)j++;const k=(a-a0[j])/Math.max(1e-9,a0[j+1]-a0[j]);
    this.x[i]=pts[j].x+(pts[j+1].x-pts[j].x)*k;this.y[i]=pts[j].y+(pts[j+1].y-pts[j].y)*k}
+  // the source path is straight pieces (~4 m): a light ±3 m average keeps the drawn heading from stepping at each vertex
+  {const sx=Float64Array.from(this.x),sy=Float64Array.from(this.y);for(let i=3;i<n-3;i++){let ax=0,ay=0;for(let d=-3;d<=3;d++){ax+=sx[i+d];ay+=sy[i+d]}this.x[i]=ax/7;this.y[i]=ay/7}}
   this.tx=new Float64Array(n);this.ty=new Float64Array(n);
   for(let i=0;i<n;i++){const a=Math.max(0,i-3),b=Math.min(n-1,i+3);const dx=this.x[b]-this.x[a],dy=this.y[b]-this.y[a],l=Math.hypot(dx,dy)||1;this.tx[i]=dx/l;this.ty[i]=dy/l}
   this.ps=new Float64Array(n);this.pn=new Float64Array(n);this.su=new Float64Array(n);let hint=-1;
@@ -66,6 +73,7 @@ export class PitLane{
   if(cfg?.loops){this.aIn=cfg.loops.entry;this.aLine=cfg.loops.line;this.aOut=cfg.loops.exit}
   else{const span=aMerge-aDiv;this.aIn=aDiv+Math.min(80,span*0.12);this.aOut=aMerge-Math.min(80,span*0.12);
    let al=-1;for(let i=1;i<n;i++)if(Math.abs(this.ps[i]-this.ps[i-1])>tr.length/2){al=i;break}this.aLine=al>=0?al:(this.aIn+this.aOut)/2}
+  this.wallIn=cfg?.wall?.entry??aDiv+20;this.wallOut=cfg?.wall?.exit??aMerge-20;
   this.v=(cfg?.speed_kmh??80)/3.6;this.boxes=cfg?.boxes||null}
 
  /** Point / unit tangent on the lane at arc a (clamped to the path). */
@@ -118,43 +126,64 @@ export class VisitPlan{
   this.key=key;this.slot=slot;const L=tr.length,v=lane.v;this.edge=frontier;
   const pre=(vis.pre||[]).map(q=>({t:q[0],s:q[1]*k})),post=(vis.post||[]).map(q=>({t:q[0],s:q[1]*k}));
   const lap0=lane.su[0];const inLane=(s:number)=>mod(s-lap0,L)<=lane.span;
-  // approach start: the newest own crossing before the pit road splits off (the car is still on the racing line there)
-  const aSplit=Math.max(lane.aDiv,0),sSplit=lane.ps[Math.round(aSplit)];
-  let A=-1;for(let i=pre.length-1;i>=0;i--){const d=mod(pre[i].s-sSplit,L);if(d>L-1500&&d<L-15){A=i;break}}
+  // Entry / exit geometry around the pit wall (Qatar 2026: cars drove through the separator): the car turns in on the
+  // circuit and is fully on the lane PIT.join m before the wall's entry tip, follows the lane, and only starts its
+  // merge PIT.join m after the exit tip. The blends run along the circuit (lap metres), never along the OSM pit way's
+  // first metres (Lusail's leaves the centreline almost at a right angle).
+  const aJ=Math.max(0,Math.min(lane.aIn-5,lane.wallIn-PIT.join));
+  const aX=Math.min(lane.n-1,Math.max(lane.aOut-1,lane.wallOut+PIT.join));
+  const sJ=lane.ps[Math.round(aJ)],latJ=lane.at(aJ).pn,sX=lane.ps[Math.round(aX)],latX=lane.at(aX).pn;
+  // the blends aim at the lane's lateral offset, extrapolated with its slope at the join (heading stays continuous where
+  // the lane is still diverging), never across the centreline
+  const slope=(a0:number)=>{const p=lane.at(Math.max(0,a0-3)),q=lane.at(Math.min(lane.n-1,a0+3));return (q.pn-p.pn)/Math.max(0.5,q.su-p.su)};
+  const kJ=slope(aJ),kX=slope(aX);const side=Math.sign(latJ||latX||-1);
+  const tgt=(lat0:number,k0:number,ds:number)=>{const t=(lat0+k0*ds)*side,k=2;return side*(t>=k?t:t<=-k?0:(t+k)*(t+k)/(4*k))};   // max(t, 0) on the pit side, rounded within ±2 m (exact beyond)
+  const blendIn=PIT.entryBlend,blendOut=PIT.exitBlend;
+  // approach start: the newest own crossing before the entry blend (the car is still on the racing line there)
+  let A=-1;for(let i=pre.length-1;i>=0;i--){const d=mod(pre[i].s-(sJ-blendIn),L);if(d>L-1500&&d<L-5){A=i;break}}
   if(A<0&&pre.length)A=pre.length-1;
   const anc=A>=0?pre[A]:null;
   const vAt=(list:{t:number;s:number}[],i:number,fwd:boolean)=>{const j=fwd?i+1:i-1;const o=list[j];if(!o)return 45;return Math.max(15,Math.min(90,Math.abs(o.s-list[i].s)/Math.max(0.2,Math.abs(o.t-list[i].t))))};
-  // where the route starts on the lane: the split (approach from the racing line), or the box (already in the pit lane)
+  // where the route starts on the lane: after the entry blend, or the box (already in the pit lane)
   const preStart=vis.t_in==null&&!anc;
   const aBox=slot?Math.max(lane.aIn+PIT.dIn+1,Math.min(lane.aOut-PIT.dOut-1,slot.arc)):null;
   const dur=vis.t_in!=null&&vis.t_out!=null?vis.t_out-vis.t_in:null;
   const tLoss=(PIT.dIn+PIT.dOut)/v;
   const stop=aBox!=null&&(vis.t_out==null||dur==null||dur-(lane.aOut-lane.aIn)/v>tLoss+PIT.stopMargin);
   const detour=aBox!=null&&(stop||forceDetour);
-  const aStart=preStart?(aBox??lane.aIn):(anc&&inLane(anc.s)?lane.arcOfLap(anc.s):0);
-  const aEnd=lane.n-1;
+  const ancInLane=!!anc&&inLane(anc.s)&&lane.arcOfLap(anc.s)>aJ;
+  const aStart=preStart?(aBox??lane.aIn):ancInLane?lane.arcOfLap(anc!.s):aJ;
   // ---- build the route
   const push=(x:number,y:number,s:number,w:number)=>{const m=this.rx.length;if(m){const d=Math.hypot(x-this.rx[m-1],y-this.ry[m-1]);if(d<0.05)return;this.rr.push(this.rr[m-1]+d)}else this.rr.push(0);this.rx.push(x);this.ry.push(y);this.rs.push(s);this.rw.push(w)};
+  const at=(sLap:number,lat:number)=>{const c=tr.at(sLap);return {x:c.x-Math.sin(c.h)*lat,y:c.y+Math.cos(c.h)*lat}};
   let sCum=anc?anc.s:(post.length?post[0].s-mod(post[0].s-lane.ps[Math.round(aStart)],L):lane.ps[Math.round(aStart)]);
-  if(anc&&!inLane(anc.s)){const sTo=lane.ps[Math.round(aStart)];const len=mod(sTo-anc.s,L);
-   for(let u=0;u<len;u+=1){const p=tr.atLine(anc.s+u);push(p.x,p.y,anc.s+u,0)}sCum=anc.s+len}
-  const sBase=sCum-lane.su[Math.round(aStart)];   // route track distance = lane su + this offset
-  const jBlend=aStart;            // blend from the racing line starts where the route joins the lane
-  for(let a=aStart;a<=aEnd;a+=1){const p=lane.at(a);const line=tr.atLine(p.ps);
-   const gin=preStart?1:smooth01((a-jBlend)/PIT.blend),gout=smooth01((aEnd-a)/PIT.blend);const g=Math.min(gin,gout);
-   let x=line.x+(p.x-line.x)*g,y=line.y+(p.y-line.y)*g;
-   if(detour&&aBox!=null){const F=1.5;const b=a<aBox-F?smooth01((a-(aBox-F-PIT.dIn))/PIT.dIn):a>aBox+F?smooth01((aBox+F+PIT.dOut-a)/PIT.dOut):1;   // flat over the box: parked square to the lane
+  // the lane point itself and the circuit-frame point at the same lap distance differ by a few dm: faded in with the blend
+  const lj=lane.at(aJ),qj=at(sJ,latJ),cjx=lj.x-qj.x,cjy=lj.y-qj.y,lx=lane.at(aX),qx=at(sX,latX),cxx=lx.x-qx.x,cxy=lx.y-qx.y;
+  if(anc&&!ancInLane){const len=mod(sJ-anc.s,L);const s0=anc.s+len-blendIn;   // entry blend: racing line -> lane lateral
+   for(let u=0;u<len;u+=1){const s1=anc.s+u;const w=smooth01((s1-s0)/blendIn);const p=tr.atLine(s1);const q=at(s1,tgt(latJ,kJ,u-len));
+    push(p.x+(q.x+cjx*w-p.x)*w,p.y+(q.y+cjy*w-p.y)*w,s1,w)}
+   sCum=anc.s+len}
+  const sBase=sCum-lane.at(aStart).su;   // route track distance on the lane = lane su + this offset
+  for(let a=aStart;a<=aX+1e-9;a+=1){const aa=Math.min(a,aX);const p=lane.at(aa);let x=p.x,y=p.y;
+   if(detour&&aBox!=null){const F=1.5;const b=aa<aBox-F?smooth01((aa-(aBox-F-PIT.dIn))/PIT.dIn):aa>aBox+F?smooth01((aBox+F+PIT.dOut-aa)/PIT.dOut):1;   // flat over the box: parked square to the lane
     const nx=-p.ty,ny=p.tx;x+=nx*lane.work*b;y+=ny*lane.work*b}
-   push(x,y,sBase+p.su,g)}
-  const sExit=sBase+lane.su[aEnd];
-  // lead-out on the racing line: to the first own crossing past the merge, or 900 m for extrapolation
-  // (measured from the end of the pit path: a crossing just before it, e.g. Lusail's mini-sector 0.2 at 573 m vs the path end
-  // at 596 m, would otherwise send the lead-out round a whole lap)
-  const pathEnd=lane.ps[aEnd];
-  let B=-1;for(let i=0;i<post.length;i++){const d=mod(post[i].s-pathEnd,L);if(d>15&&d<1500){B=i;break}}
+   push(x,y,sBase+p.su,1)}
+  const sXc=sBase+lane.at(aX).su;
+  for(let u=1;u<=blendOut;u+=1){const w=smooth01(u/blendOut);const sl=sX+u;const p=tr.atLine(sl);const q=at(sl,tgt(latX,kX,u));   // exit blend: lane lateral -> racing line
+   const qx2=q.x+cxx*(1-w),qy2=q.y+cxy*(1-w);push(qx2+(p.x-qx2)*w,qy2+(p.y-qy2)*w,sXc+u,1-w)}
+  const sExit=sXc+blendOut,pathEnd=sX+blendOut;
+  // lead-out on the racing line: to the first own crossing past the exit blend, or 900 m for extrapolation (measured
+  // from the blend's end: a crossing just before it would otherwise send the lead-out round a whole lap)
+  // The anchor must also be reachable at a plausible average speed from the exit loop. The feed can go quiet for a
+  // whole out-lap (Qatar FP3 VER: exit loop 485 s, first crossing 554 s, 3.8 km on): a lap-wrapped "nearest" crossing
+  // a lap later then stretched a 150 m lead-out over 105 s and the car crawled at 2-4 m/s.
+  const sOutT=sBase+lane.at(lane.aOut).su,toEnd=sExit-sOutT;let B=-1,outD=0;
+  if(vis.t_out!=null)for(let i=0;i<post.length&&B<0;i++){const dt=post[i].t-vis.t_out;if(dt<=0.5)continue;const d=mod(post[i].s-pathEnd,L);
+   for(let w=0;w<=PIT.maxWrap;w++){const dd=d+w*L;if(dd<=5)continue;const vAvg=(toEnd+dd)/dt;
+    if(vAvg>PIT.vMax)continue;if(vAvg>=PIT.vMin){B=i;outD=dd}break}}
   const bAnc=B>=0?post[B]:null;
-  const outLen=bAnc?Math.max(5,mod(bAnc.s-lane.ps[aEnd],L)):900;
-  for(let u=1;u<=outLen+1;u+=1){const p=tr.atLine(lane.ps[aEnd]+u);push(p.x,p.y,sExit+u,0)}
+  const outLen=bAnc?Math.max(5,outD):900;
+  for(let u=1;u<=outLen+1;u+=1){const p=tr.atLine(pathEnd+u);push(p.x,p.y,sExit+u,0)}
   // ---- markers (route arcs)
   const rOfA=(a:number)=>this.pOfS(sBase+lane.at(a).su);   // interpolated: a vertex index stopped cars up to 1 m short, on their turn-in
   this.rIn=rOfA(lane.aIn);this.rOut=rOfA(lane.aOut);const rBox=aBox!=null?rOfA(aBox):null;this.rBox=detour?rBox:null;
@@ -194,7 +223,10 @@ export class VisitPlan{
    if(bAnc){const rB=this.rr[this.idxOfS(sExit+outLen)];const vb=vAt(post,B,true);segs.push(herm(tOut,this.rOut,v,bAnc.t,rB,vb,'exit'));this.t1=bAnc.t}
    else{const vMax=40,acc=5,   // Lusail FP2: exit loop -> T1 approach averages ~39 m/s; a faster guess ran 130 m ahead of the first crossing
     tA2=(vMax-v)/acc,pA=this.rOut+(v+vMax)/2*tA2;segs.push({t0:tOut,t1:tOut+tA2,p0:this.rOut,p1:pA,v0:v,v1:vMax,kind:'quad',phase:'exit'});
-    const rEnd=this.rr[this.rr.length-1];segs.push({t0:tOut+tA2,t1:tOut+tA2+(rEnd-pA)/vMax,p0:pA,p1:rEnd,v0:vMax,v1:vMax,kind:'herm',phase:'exit'});this.t1=Infinity}}
+    const rEnd=this.rr[this.rr.length-1],tEnd=tOut+tA2+(rEnd-pA)/vMax;segs.push({t0:tOut+tA2,t1:tEnd,p0:pA,p1:rEnd,v0:vMax,v1:vMax,kind:'herm',phase:'exit'});
+    // crossings after the exit exist but none fits: the data went on without this car's lead-out (recording, or live
+    // past it), so the visit ends with its extrapolation instead of holding the car at the route's end
+    this.t1=post.length?tEnd:Infinity}}
   else this.t1=Infinity;
   this.t0=segs.length?segs[0].t0:Infinity;this.open=tOut==null;
   segs.sort((a,b)=>a.t0-b.t0)}

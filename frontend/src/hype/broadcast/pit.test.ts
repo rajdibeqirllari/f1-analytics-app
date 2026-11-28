@@ -41,8 +41,8 @@ function testStop(){
  check('stop: stop length = surplus minus braking/pull-away',Math.abs(plan.stopS-(12-(PIT.dIn+PIT.dOut)/v))<0.6,`stop=${plan.stopS.toFixed(2)}`);
  const mid=ser.find(q=>q.t>tIn+2)!;check('stop: off the circuit in the lane',mid.w>0.99);
  check('stop: starts and ends on the racing line',ser[0].w<0.01&&ser[ser.length-1].w<0.01);
- let maxTurn=0;for(let i=1;i<ser.length;i++){let dh=ser[i].h-ser[i-1].h;dh=Math.atan2(Math.sin(dh),Math.cos(dh));maxTurn=Math.max(maxTurn,Math.abs(dh))}
- check('stop: heading continuous',maxTurn<0.05,`maxTurn=${maxTurn.toFixed(3)}`)}
+ let maxTurn=0,mt='';for(let i=1;i<ser.length;i++){let dh=ser[i].h-ser[i-1].h;dh=Math.atan2(Math.sin(dh),Math.cos(dh));if(Math.abs(dh)>maxTurn){maxTurn=Math.abs(dh);mt=`t=${(ser[i].t-tIn).toFixed(2)} p=${ser[i].p.toFixed(1)} rIn=${plan.rIn.toFixed(0)} w=${ser[i].w.toFixed(2)} ${ser[i].phase}`}}
+ check('stop: heading continuous',maxTurn<0.05,`maxTurn=${maxTurn.toFixed(3)} ${mt}`)}
 
 function testDriveThrough(){
  const tIn=100,tOut=tIn+T_FREE+1.5;const plan=new VisitPlan('b',lane,tr,visit(tIn,tOut),slots.get('1')!,1,1e12);
@@ -111,9 +111,27 @@ function testCrossingBeforePathEnd(){
  const plan=new VisitPlan('e',lane,tr,vis,slots.get('1')!,1,1e12);const ser=series(plan,tOut,plan.t1);
  const vmax=Math.max(...ser.slice(1).map((q,i)=>(q.p-ser[i].p)*60));check('crossing before path end: no lap-long lead-out',vmax<95&&plan.t1-tOut<15,`vmax=${vmax.toFixed(0)} t1=${(plan.t1-tOut).toFixed(1)}`)}
 
+function testQuietOutLap(){
+ // Qatar FP3 VER (seek to 576 s): already in the pits, PitOut at 485 s, then no crossing for a whole out-lap; the first
+ // one is 1.6 km past the merge (lap-wrapped). A crossing a lap later lies just past the merge and used to be the
+ // anchor: the lead-out was stretched over 105 s and the car crawled at 2-4 m/s until it, whatever the seek.
+ const tOut=50;const pathEnd=4000+PIT.join+PIT.exitBlend;
+ const first:[number,number]=[tOut+40,S0+L+2000],late:[number,number]=[tOut+105,S0+2*L+pathEnd-L+170];
+ const plan=new VisitPlan('q',lane,tr,visit(null,tOut,{post:[first,late]}),slots.get('2')!,1,1e12);
+ check('quiet out-lap: anchored on the first plausible crossing',Math.abs(plan.t1-first[0])<1e-6,`t1=${(plan.t1-tOut).toFixed(1)}`);
+ const ser=series(plan,tOut+1,plan.t1,20);const vmin=Math.min(...ser.slice(1).map((q,i)=>(q.p-ser[i].p)*20));
+ check('quiet out-lap: no crawl after the exit',vmin>15,`vmin=${vmin.toFixed(1)}`);
+ // seek (dD > 3) into the out-lap, as FieldMotion does after snapAll: drawn speed is the plan's at once
+ const pm=new PitMotion();pm.setLane(lane,slots);const r=pm.frame('2',[visit(null,tOut,{post:[first,late]})],tOut+30,0,tr,1,1e12,null);
+ check('quiet out-lap: seek gives full speed',!!r&&r.speed>15,`v=${r?.speed.toFixed(1)}`);
+ // only the implausible crossing: the visit ends with its own extrapolation (no hold at the route end)
+ const p2=new VisitPlan('q2',lane,tr,visit(null,tOut,{post:[late]}),slots.get('2')!,1,1e12);
+ check('quiet out-lap: implausible anchor ignored, visit ends',Number.isFinite(p2.t1)&&p2.t1<tOut+40,`t1=${(p2.t1-tOut).toFixed(1)}`);
+ const s2=series(p2,tOut+1,p2.t1,20);check('quiet out-lap: extrapolated lead-out keeps moving',Math.min(...s2.slice(1).map((q,i)=>(q.p-s2[i].p)*20))>15)}
+
 export async function runPit(){
  const tests:[string,()=>void][]=[['stop',testStop],['drive-through',testDriveThrough],['open',testOpenVisit],['already in',testAlreadyInPits],['teammates',testTeammates],
-  ['determinism',testDeterminism],['late exit',testLateExit],['late entry',testLateEntry],['late entry far ahead',testLateEntryFarAhead],['crossing before path end',testCrossingBeforePathEnd]];
+  ['determinism',testDeterminism],['late exit',testLateExit],['late entry',testLateEntry],['late entry far ahead',testLateEntryFarAhead],['crossing before path end',testCrossingBeforePathEnd],['quiet out-lap',testQuietOutLap]];
  for(const [name,fn] of tests){try{fn()}catch(e){failed++;fails.push(`${name}: threw ${(e as Error).stack}`)}}
  for(const f of fails)console.log("FAIL pit:",f);
  console.log(`pit: ${passed} passed, ${failed} failed`);
