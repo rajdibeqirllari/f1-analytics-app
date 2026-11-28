@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pit_lane import layout as pit_lane_layout  # noqa: E402
 from widths import MIN_WIDTH, widened  # noqa: E402
+import walls as walls_mod  # noqa: E402
 
 LAYOUT =ROOT / 'assets/3d/qatar/lusail_layout.json'
 TEX = ROOT / 'assets/3d/qatar/textures'
@@ -48,6 +49,7 @@ LINE = np.array(D['driven_line'])
 KAPPA = np.array(D['curvature'])
 LM = D['landmarks']
 CORNERS = LM['corners']
+BUILDING_S = (5355.5, 342.0)   # pit building footprint in lap metres (OSM; build_pit_building, pit_lane.BUILDING)
 PIT = np.c_[np.array(D['pit']['x']) - ORIGIN[0], np.array(D['pit']['y']) - ORIGIN[1]]
 S = np.arange(N_ST) * STEP
 
@@ -520,42 +522,72 @@ def wall_mesh(path, h0, h1, thick=0.0):
 
 def build_barriers(coll, km, widths, pitlat):
     """Concrete wall (1.05 m) + debris fence (to 3.6 m) at the outer edge of the run-off on both sides, maroon board
-    band on the wall face. Positions reconstructed (follow the run-off depth); the pit wall uses the OSM pit lane."""
+    band on the wall face. Positions reconstructed (follow the run-off depth). On the right of the pit straight the pit
+    wall separates circuit and pit lane only where they really are apart, with open mouths at the pit entry and exit
+    and end caps at its tips; the outer wall runs round the outside of the pit roads (scripts/qatar/walls.py).
+    Returns (objects, instances, walls) where walls = polylines for the manifest + the pit-wall tips."""
     objs = []
     instances = dict(poles=[], tecpro=[])
+    walls = dict(lines=[], pit_tips=None)
+    in_building = (S >= BUILDING_S[0]) | (S <= BUILDING_S[1])
+
+    def emit(tag, lat, a, b, side, cap):
+        """Wall, boards, fence and posts for stations a..b-1 (indices may run past N_ST: wrap), end caps if `cap`."""
+        idx = list(range(a, b))
+        for k0 in range(0, len(idx), CHUNK):
+            part = idx[k0:k0 + CHUNK + 1]
+            name = f'{tag}{len(objs):03d}'
+            path = [P(i, lat[wrap(i)]) for i in part]
+            if len(path) < 2:
+                continue
+            v, f, uv = wall_mesh(path, -0.3, 1.05)
+            objs.append(mesh_obj(f'wall.{name}', v, f, MATS['concrete'], uv, coll=coll))
+            path_b = [P(i, lat[wrap(i)] - side * 0.04) for i in part]       # board band in front of the wall face
+            v, f, uv = wall_mesh(path_b, 0.18, 0.92)
+            objs.append(mesh_obj(f'boards.{name}', v, f, MATS['boards'], uv, coll=coll))
+            path_f = [P(i, lat[wrap(i)] + side * 0.1) for i in part]
+            v, f, uv = wall_mesh(path_f, 1.05, 3.6)
+            uv = [(u * 4.0, w * 4.0) for u, w in uv]                       # fence tile 0.5 m
+            objs.append(mesh_obj(f'fence.{name}', v, f, MATS['fence'], uv, coll=coll))
+            walls['lines'].append(dict(kind='wall', side=side, pts=[[round(x, 2), round(y, 2)] for x, y, _ in path]))
+            walls['lines'].append(dict(kind='fence', side=side, pts=[[round(x, 2), round(y, 2)] for x, y, _ in path_f]))
+        for i in idx[::2]:                                                  # a post every 2 stations (~4 m)
+            x, y, z = P(i, lat[wrap(i)] + side * 0.12)
+            instances.setdefault('posts', []).append([round(x, 2), round(y, 2), round(z, 2), round(math.atan2(T[wrap(i), 1], T[wrap(i), 0]), 3)])
+        if cap:                                                             # concrete end blocks at both tips
+            for i, d in ((a, 1), (b - 1, -1)):                              # block reaches back along the wall
+                c = wrap(i)
+                s0 = S[c]
+                objs.append(box_along(f'wall.cap{len(objs):03d}', s0 if d > 0 else s0 - 0.9, s0 + 0.9 if d > 0 else s0,
+                                      lat[c] - 0.35, lat[c] + 0.35, -0.3, 1.1, MATS['concrete'], coll, step=0.9))
+
     for side in (1, -1):
         e = EL if side > 0 else ER
         lat = side * (e + np.where(km[side], KW, 0) + widths[side] + 0.6)
-        if side < 0:
-            m = ~np.isnan(pitlat)
-            lat[m] = np.maximum(lat[m], pitlat[m] + 5.6)   # pit wall: between track and pit fast lane
         lat = np.convolve(np.r_[lat[-7:], lat, lat[:7]], np.ones(7) / 7, 'same')[7:-7]
-        for c0 in range(0, N_ST, CHUNK):
-            path = [P(i, lat[wrap(i)]) for i in range(c0, min(c0 + CHUNK, N_ST) + 1)]
-            v, f, uv = wall_mesh(path, -0.3, 1.05)
-            objs.append(mesh_obj(f'wall.{"L" if side > 0 else "R"}{c0 // CHUNK:02d}', v, f, MATS['concrete'], uv, coll=coll))
-            v, f, uv = wall_mesh([(x, y, z) for x, y, z in path], 0.15, 0.95)
-            # board band slightly in front of the wall face (towards the track)
-            path_b = [P(i, lat[wrap(i)] - side * 0.04) for i in range(c0, min(c0 + CHUNK, N_ST) + 1)]
-            v, f, uv = wall_mesh(path_b, 0.18, 0.92)
-            objs.append(mesh_obj(f'boards.{"L" if side > 0 else "R"}{c0 // CHUNK:02d}', v, f, MATS['boards'], uv, coll=coll))
-            path_f = [P(i, lat[wrap(i)] + side * 0.1) for i in range(c0, min(c0 + CHUNK, N_ST) + 1)]
-            for i in range(c0, min(c0 + CHUNK, N_ST), 2 if c0 % 2 == 0 else 2):
-                if True:     # a post every 2 stations (~4 m)
-                    x, y, z = P(i, lat[wrap(i)] + side * 0.12)
-                    instances.setdefault('posts', []).append([round(x, 2), round(y, 2), round(z, 2), round(math.atan2(T[wrap(i), 1], T[wrap(i), 0]), 3)])
-            v, f, uv = wall_mesh(path_f, 1.05, 3.6)
-            uv = [(u * 4.0, w * 4.0) for u, w in uv]                       # fence tile 0.5 m
-            objs.append(mesh_obj(f'fence.{"L" if side > 0 else "R"}{c0 // CHUNK:02d}', v, f, MATS['fence'], uv, coll=coll))
+        if side > 0:
+            emit('L', lat, 0, N_ST + 1, side, cap=False)
+            outer_lat, outer_mask = lat, np.ones(N_ST, bool)
+        else:
+            outer_lat, outer_mask, pit_lat, pit_mask = walls_mod.right_side(lat, pitlat, ER, in_building, STEP)
+            for a, b in walls_mod.runs(outer_mask):
+                emit('R', outer_lat, a, b, side, cap=b - a <= N_ST)
+            pruns = walls_mod.runs(pit_mask)
+            for a, b in pruns:
+                emit('P', pit_lat, a, b, side, cap=True)
+            if pruns:
+                a, b = max(pruns, key=lambda r: r[1] - r[0])
+                ta, tb = P(a, pit_lat[wrap(a)]), P(b - 1, pit_lat[wrap(b - 1)])
+                walls['pit_tips'] = [[round(ta[0], 2), round(ta[1], 2)], [round(tb[0], 2), round(tb[1], 2)]]
         # Floodlight poles: every 42 m on each side, staggered, 4 m behind the wall (spacing/height from photos).
         for s in np.arange(0 if side > 0 else 21, LEN, 42):
             i = st_of(s)
-            o = lat[i] + side * 4.0
+            if side < 0 and (not np.isnan(pitlat[i]) or not outer_mask[i]):
+                continue                     # pit building side / pit roads: lights are on the building
+            o = outer_lat[i] + side * 4.0
             x, y, z = P(i, o)
-            if not np.isnan(pitlat[i]) and side < 0:
-                continue                     # pit building side: lights are on the building
             instances['poles'].append([round(x, 2), round(y, 2), round(z, 2), round(math.atan2(-NL[i, 1] * side, -NL[i, 0] * side), 4)])
-    return objs, instances
+    return objs, instances, walls
 
 
 def build_pit(coll, pitlat):
@@ -907,7 +939,7 @@ def main():
     build_kerbs(track, km)
     _, widths = build_runoff(track, km, pitlat)
     build_lines(track, km)
-    _, inst = build_barriers(track, km, widths, pitlat)
+    _, inst, walls = build_barriers(track, km, widths, pitlat)
     _, pit_pts = build_pit(track, pitlat)
     build_pit_building(venue)
     build_grandstand(venue)
@@ -942,7 +974,10 @@ def main():
         instances=inst,
         pit=dict(x=[round(p[0], 2) for p in pit_pts], y=[round(p[1], 2) for p in pit_pts], z=[round(p[2], 3) for p in pit_pts]),
         # timing loops, team boxes and parking slots for the 3D Broadcast's pit visits (scripts/qatar/pit_lane.py)
-        pit_lane=pit_lane_layout(C[sub, 0], C[sub, 1], STEP * 2, LEN, [p[0] for p in pit_pts], [p[1] for p in pit_pts], [p[2] for p in pit_pts]),
+        pit_lane=pit_lane_layout(C[sub, 0], C[sub, 1], STEP * 2, LEN, [p[0] for p in pit_pts], [p[1] for p in pit_pts], [p[2] for p in pit_pts],
+                                 pit_tips=walls['pit_tips']),
+        # wall / fence polylines (asset frame) for the browser's regression checks: nothing may cross them
+        walls=walls['lines'],
         sources=dict(D['sources'], landmarks=LM['sources'], grid_note=LM.get('grid_note')),
         fit=D['fit'],
         provenance=dict(

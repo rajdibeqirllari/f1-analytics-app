@@ -54,7 +54,9 @@ def _resample(x, y, z, step=1.0):
     return np.interp(grid, a, x), np.interp(grid, a, y), np.interp(grid, a, z), grid
 
 
-def layout(cx, cy, step: float, length: float, px, py, pz) -> dict:
+def layout(cx, cy, step: float, length: float, px, py, pz, pit_tips=None) -> dict:
+    """pit_tips: [[x, y], [x, y]] the pit wall's entry and exit tips (build_lusail_blend / walls.py): the browser's pit
+    route finishes turning in before the entry tip and only starts merging after the exit tip."""
     cx, cy = np.asarray(cx, float), np.asarray(cy, float)
     x, y, z, arc = _resample(np.asarray(px, float), np.asarray(py, float), np.asarray(pz, float))
     tx, ty = np.gradient(x), np.gradient(y)
@@ -92,6 +94,10 @@ def layout(cx, cy, step: float, length: float, px, py, pz) -> dict:
 
     s0, s1 = BUILDING[0] - length, BUILDING[1]
     bay = (s1 - s0) / BAYS
+    wall = None
+    if pit_tips:
+        near = lambda q: float(arc[int(np.argmin((x - q[0]) ** 2 + (y - q[1]) ** 2))])
+        wall = dict(entry=round(near(pit_tips[0]), 1), exit=round(near(pit_tips[1]), 1))
     boxes = []
     for k_team, (team, aliases) in enumerate(TEAMS):
         top = BAYS - 1 - 3 * k_team              # downstream bay of this team
@@ -103,6 +109,7 @@ def layout(cx, cy, step: float, length: float, px, py, pz) -> dict:
     return dict(
         version=1, path='pit', speed_kmh=SPEED_KMH,
         loops=dict(entry=round(a_in, 1), line=round(a_line, 1), exit=round(a_out, 1)),
+        wall=wall,   # pit wall tips as arcs along `pit` (None when unknown)
         lanes=dict(fast_half=FAST_HALF, work_offset=-WORK_OFFSET, slot_len=SLOT_LEN, slot_w=SLOT_W),
         bay=round(bay, 3), boxes=boxes,
         sources=dict(

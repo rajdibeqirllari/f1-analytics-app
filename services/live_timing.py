@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -60,10 +61,19 @@ def parse_line(line: str):
 
 
 def parse_ts(value: str) -> float | None:
+    """F1 feed timestamps (UTC). The feed sends 7 fractional digits (.NET ticks, e.g. ExtrapolatedClock
+    "14:40:51.8878281Z") and message stamps sometimes 1-2 ("14:43:36.59Z"); Python 3.10's fromisoformat takes only 3
+    or 6. The session clock then never counted down between clock messages (Qatar FP3 2026 stuck at 49:08), and ~10 %
+    of the messages were dropped (COL's 1:25.478 line crossing). Naive values (RaceControlMessages Utc) are UTC."""
+    s = re.sub(r'(?<=:\d\d)\.(\d+)', lambda m: '.' + (m.group(1) + '000000')[:6],
+               str(value).strip().replace('Z', '+00:00'))
     try:
-        return datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+        dt = datetime.fromisoformat(s)
     except ValueError:
         return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
 
 
 def merge(target: Any, patch: Any) -> Any:

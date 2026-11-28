@@ -32,13 +32,18 @@ from capture_fullscreen import HELP  # noqa: E402
 
 PROBE = r"""
 window.__pitProbe={rows:[],on:false};
+function occ(e,car){if(!car||!e.occluders)return null;const p=e.camera.position;const t=car.group.position.clone();t.y+=0.35;let solid=0,layers=0;
+ const side=t.clone().sub(p).cross(new p.constructor(0,1,0)).setLength(1.2);
+ for(const q of [t,t.clone().add(side),t.clone().sub(side)]){const d=q.clone().sub(p);const len=d.length();e.ray.set(p,d.normalize());e.ray.far=len-2;if(e.ray.intersectObjects(e.occluders.filter(o=>!/fence/.test(o.name)),false).length)solid++}
+ const d=t.clone().sub(p);const len=d.length();e.ray.set(p,d.normalize());e.ray.far=len-2;let last=-9;if(!window.__fences){window.__fences=[];e.venue?.root.traverse(o=>{if(o.isMesh&&/fence/.test(o.name))window.__fences.push(o)})}for(const h of e.ray.intersectObjects(window.__fences,false)){if(h.distance-last>0.6){layers++;last=h.distance}}return [solid,layers]}
 (function loop(){requestAnimationFrame(loop);const P=window.__pitProbe;if(!P.on)return;const e=window.__rhxBroadcast;if(!e||!e.info)return;
  const num=e.selNum;const p=num?e.lastAll.get(num):null;const car=num?e.cars.get(num):null;const D=e.lastD;
  const t=num&&Number.isFinite(D)?e.timingOf(num,D,e.lastBuf):null;const c=e.camera.position;
  P.rows.push({w:performance.now(),D,num,vis:!!(car&&car.group.visible),x:p?.x??null,y:p?.y??null,s:p?.s??null,d:p?.d??null,v:p?.speed??null,off:p?.offTrack??null,
   flag:p?.flag??null,pit:p?.pit?.phase??null,rec:p?.pit?.reconstructed??null,box:p?.pit?.box??null,inPit:t?t.inPit:null,
   cx:c.x,cy:c.y,cz:c.z,site:e.mode==='broadcast'?e.site:-1,cam:e.mode,pitCam:!!e.pitCamOn,
-  mx:car?car.group.position.x:null,mz:car?car.group.position.z:null,my:car?car.group.position.y:null});
+  mx:car?car.group.position.x:null,mz:car?car.group.position.z:null,my:car?car.group.position.y:null,occ:occ(e,car),site_name:e.mode==='broadcast'?(e.pitCamOn?'PIT':e.sites[e.site]?.name):null,
+  sy:(()=>{if(!car)return null;const v=car.group.position.clone();v.y+=0.6;v.project(e.camera);return [v.x,v.y]})()});
  if(P.rows.length>200000)P.rows.splice(0,50000)})();
 """
 
@@ -128,6 +133,9 @@ async def run(a):
         await c.eval(f"__driver('{a.driver}');true")
         await settle(c, 3)
         rep['venue'] = await c.eval(f"{e}.venueState")
+        if a.fs:      # fullscreen broadcast (headless: the fixed full-viewport fallback layout)
+            await c.eval("(()=>{const b=[...document.querySelectorAll('button')].find(b=>/Fullscreen broadcast/.test(b.textContent));b&&b.click();return !!b})()")
+            await settle(c, 2.5)
         cams = {'pod': 'TV Pod', 'broadcast': 'Broadcast', 'cockpit': 'Cockpit'}
 
         async def watch(t0, t1, cam, name, seek_first=False):
@@ -193,6 +201,7 @@ if __name__ == '__main__':
     ap.add_argument('--stills', default='')
     ap.add_argument('--cams', default='pod')
     ap.add_argument('--port', type=int, default=9341)
+    ap.add_argument('--fs', action='store_true', help='fullscreen broadcast layout')
     ap.add_argument('--live', default='', help='growing file in tmp/ (follow mode), e.g. pittest_fake_live.txt')
     ap.add_argument('--live-secs', type=float, default=90)
     asyncio.run(run(ap.parse_args()))
