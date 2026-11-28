@@ -23,6 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pit_lane import layout as pit_lane_layout  # noqa: E402
+from widths import MIN_WIDTH, widened  # noqa: E402
 
 LAYOUT =ROOT / 'assets/3d/qatar/lusail_layout.json'
 TEX = ROOT / 'assets/3d/qatar/textures'
@@ -42,7 +43,7 @@ LEN = D['length']
 T = np.roll(C, -3, 0) - np.roll(C, 3, 0)
 T /= np.linalg.norm(T, axis=1)[:, None]
 NL = np.c_[-T[:, 1], T[:, 0]]                      # unit normal to the left of the driving direction
-EL, ER = np.array(D['edges']['left']), np.array(D['edges']['right'])
+EL, ER = widened(D['edges']['left'], D['edges']['right'])   # OSM edges, at least MIN_WIDTH apart (scripts/qatar/widths.py)
 LINE = np.array(D['driven_line'])
 KAPPA = np.array(D['curvature'])
 LM = D['landmarks']
@@ -953,7 +954,8 @@ def main():
                            'wall + debris fence line and height', 'floodlight pole spacing (42 m), height (22 m), lamp heads',
                            'pit building section, storey heights, LED soffits, canopy', 'grandstand rake, roof height',
                            'Lusail Hill size/position', 'brake board positions', 'grid stagger side', 'other building heights',
-                           'pit boxes / team garage order (approximate), pit-lane speed 80 km/h'],
+                           'pit boxes / team garage order (approximate), pit-lane speed 80 km/h',
+                           f'asphalt widened to at least {MIN_WIDTH:.0f} m where the OSM polygon is narrower (both edges, centreline kept)'],
             flat_assumptions=['no crossfall/camber on the asphalt', 'kerb profile 4.7 cm generic']))
     MANIFEST.write_text(json.dumps(manifest), encoding='utf-8')
     print(f'GLB {GLB.stat().st_size / 1e6:.2f} MB, manifest {MANIFEST.stat().st_size / 1e3:.0f} KB, blend {BLEND.stat().st_size / 1e6:.2f} MB')

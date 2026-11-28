@@ -542,7 +542,12 @@ export class BroadcastEngine{
   const toPath=W(ahead.x,ahead.y,ahead.z).sub(eye).setY(0).normalize();
   const want=fwd.clone().lerp(me.offTrack?fwd:toPath,cockpit?0.45:0.3).normalize();
   if(!this.camReady){this.camDir.copy(want);this.camReady=true}else this.camDir.lerp(want,1-Math.exp(-dt/(cockpit?0.14:0.09))).normalize();
-  const fov=cockpit?(isDetailed(car)?54:64):46;if(cam.fov!==fov||cam.near!==0.02){cam.fov=fov;cam.near=0.02;cam.updateProjectionMatrix()}
+  // onboard lenses are tuned as vertical angles for a 16:9 frame; three.js keeps the vertical angle, so the wide 3D stage
+  // (~2.7:1) and ultra-wide screens got ~97-108 deg horizontally and the road ahead shrank to a sliver ("the track gets
+  // small", Qatar FP2). Wider than 16:9 keeps the 16:9 horizontal angle instead.
+  const base=cockpit?(isDetailed(car)?54:64):46;const k=16/9;
+  const fov=cam.aspect>k?THREE.MathUtils.radToDeg(2*Math.atan(Math.tan(THREE.MathUtils.degToRad(base/2))*k/cam.aspect)):base;
+  if(Math.abs(cam.fov-fov)>0.01||cam.near!==0.02){cam.fov=fov;cam.near=0.02;cam.updateProjectionMatrix()}
   cam.position.copy(eye);
   const dist=cockpit?25:35;const tgt=eye.clone().add(this.camDir.clone().multiplyScalar(dist));tgt.y=ahead.z+(cockpit?0.15:0.05);
   if(isDetailed(car)&&!me.offTrack){const road=eye.y-mount.y;tgt.y=cockpit?road+mount.y-dist*Math.tan(THREE.MathUtils.degToRad(3.5)):road+mount.y-dist*Math.tan(THREE.MathUtils.degToRad(6.5))}   // T-cam and helmet pitch (from onboard footage)

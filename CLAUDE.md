@@ -67,6 +67,8 @@ Separate redesign so the old ChatGPT-built pages stay untouched (`main.tsx` adds
     - HUD: no ahead/behind for pit cars; the pit label drops once a car is back on the racing line.
     - `venue.ts`: stands without UVs (Lusail T1) get plain floodlit terraces instead of black. Crowd at night has a modest self-light; its side is chosen from the normals. An `outer_ground` plane continues the terrain to the horizon.
     - Published to production `dist` (8000 backend already had the pit payload).
+    - Track width ("the road closes and gets small"): onboard lenses (TV Pod / Cockpit) keep their 16:9 horizontal angle on wider stages (the 2.7:1 panel had made them ~97-108° wide).
+    - Lusail asphalt is at least 12 m (`scripts/qatar/widths.py`, used by `build_lusail_blend.py` and `export_outline.py`; OSM had 10.7-11.5 m). Venue GLB, manifest and bundled outline were rebuilt; `racing_line` clips again after smoothing. Previous files are in `assets/3d/qatar/backup-before-width/`. `verify_alignment`: 0.0 % of 2025 car samples over the edge.
   - Acceptance clip: NOR, entry 3897.7, parked 3918.2–3925.4, PitOut 3932.1. Probe/clips: `scripts/dev/capture_pit.py` → `outputs/pit/`; isolated engine `engine-pit-8004` (`dist-pit`).
 - **Emma (OBS avatar) is opt-in**: `scripts/start-platform.ps1 -WithRaceHost` starts `services/stream_host.py` (port 8172); overlay `/design/race-host/index.html`. Nothing in the broadcast depends on it; the commentator voice default is back to `bm_george`.
 

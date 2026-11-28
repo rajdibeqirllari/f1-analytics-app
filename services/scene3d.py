@@ -144,7 +144,8 @@ def racing_line(x: np.ndarray, y: np.ndarray, half: float, lo=None, hi=None) -> 
         d4x = r(px, 2 * k) - 4 * r(px, k) + 6 * px - 4 * r(px, -k) + r(px, -2 * k)
         d4y = r(py, 2 * k) - 4 * r(py, k) + 6 * py - 4 * r(py, -k) + r(py, -2 * k)
         off = np.clip((px - 0.1 * d4x - x) * nx + (py - 0.1 * d4y - y) * ny, -half if lo is None else lo, half if hi is None else hi)
-    return _smooth_closed(off, 5)
+    lo_, hi_ = (-half if lo is None else lo), (half if hi is None else hi)
+    return np.clip(_smooth_closed(off, 5), lo_, hi_)     # smoothing after the clip could poke past the edge margin
 
 
 def speed_profile(x: np.ndarray, y: np.ndarray) -> np.ndarray:
