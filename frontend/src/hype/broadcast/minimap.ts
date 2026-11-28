@@ -33,7 +33,7 @@ export class MiniMap{
   const s0=this.track.at(0),[sx,sy]=P(s0.x,s0.y),[tx,ty]=P(s0.x+Math.cos(s0.h)*10,s0.y+Math.sin(s0.h)*10);const nx=-(ty-sy),ny=tx-sx,nl=Math.hypot(nx,ny)||1;
   ctx.strokeStyle='#fff';ctx.lineWidth=2.4;ctx.beginPath();ctx.moveTo(sx-nx/nl*6,sy-ny/nl*6);ctx.lineTo(sx+nx/nl*6,sy+ny/nl*6);ctx.stroke();
   // cars, selected last so it sits on top; labels placed selected first, then by lap order
-  const cars=[...all.values()].filter(q=>!q.offTrack&&meta[q.num]).map(q=>{const [x,y]=P(q.x,q.y);return {q,x,y}});
+  const cars=[...all.values()].filter(q=>(!q.offTrack||q.pit)&&meta[q.num]).map(q=>{const [x,y]=P(q.x,q.y);return {q,x,y}});
   const order=[...cars].sort((a,c)=>(a.q.num===sel?-1:c.q.num===sel?1:0)||c.q.lapFrac-a.q.lapFrac);
   ctx.font='700 11px "RHX Shoulders", "Barlow", system-ui, sans-serif';ctx.textBaseline='middle';
   const placed:{x0:number;y0:number;x1:number;y1:number}[]=[];const dots=cars.map(c=>({x0:c.x-5,y0:c.y-5,x1:c.x+5,y1:c.y+5}));
@@ -48,8 +48,8 @@ export class MiniMap{
   for(const l of labels){const {c,slot}=l;const m=meta[c.q.num];
    if(slot.lead){ctx.strokeStyle='rgba(255,255,255,.7)';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(slot.dx>=0?l.box.x0:l.box.x1,(l.box.y0+l.box.y1)/2);ctx.stroke()}}
   for(const c of cars){const m=meta[c.q.num];const on=c.q.num===sel;
-   ctx.beginPath();ctx.arc(c.x,c.y,on?5.5:4,0,Math.PI*2);ctx.fillStyle=c.q.flag==='stale'?'rgba(0,0,0,.4)':m.color;ctx.fill();
-   ctx.lineWidth=on?2:1.2;ctx.strokeStyle=on?'#fff':'rgba(0,0,0,.75)';if(c.q.flag==='stale'){ctx.strokeStyle=m.color;ctx.lineWidth=1.6}ctx.stroke()}
+   ctx.beginPath();ctx.arc(c.x,c.y,on?5.5:4,0,Math.PI*2);ctx.fillStyle=c.q.flag==='stale'||c.q.pit?.phase==='stopped'?'rgba(0,0,0,.45)':m.color;ctx.fill();
+   ctx.lineWidth=on?2:1.2;ctx.strokeStyle=on?'#fff':'rgba(0,0,0,.75)';if(c.q.flag==='stale'||(c.q.pit?.phase==='stopped'&&!on)){ctx.strokeStyle=m.color;ctx.lineWidth=1.6}ctx.stroke()}
   for(const l of labels){const m=meta[l.c.q.num];const on=l.c.q.num===sel;const x=l.box.x0+2,y=(l.box.y0+l.box.y1)/2;
    ctx.lineWidth=3;ctx.strokeStyle='rgba(0,0,0,.85)';ctx.strokeText(m.code,x,y);ctx.fillStyle=on?'#ffe066':'#fff';ctx.fillText(m.code,x,y)}
  }

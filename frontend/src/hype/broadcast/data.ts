@@ -1,6 +1,7 @@
 /** 3D Broadcast data layer: the shared display clock, the short sample buffer and the circuit curve.
  * Nothing here depends on React: the render loop reads it every frame. The poses that are drawn come from motion.ts
- * (raw target from these samples + a per-car reconciler), so every camera and the minimap see the same cars.
+ * (raw target from these samples + a per-car reconciler), so every camera and the minimap see the same cars. */
+import type {PitCal,PitInfo,PitVisit} from './pit';
 
 /** `exact`: the clock is the page's own playback time, sent every frame (Replay page), not a once-a-second poll. */
 export type FeedInfo={mode:'follow'|'replay';file:string;speed:number;paused:boolean;clock:number|null;start:number|null;end:number|null;ended?:boolean;growing?:boolean;exact?:boolean;
@@ -13,7 +14,7 @@ export type DriverMeta={code:string;name:string;team:string;color:string;number?
 export type SceneInfo={ok:boolean;error?:string;loading?:boolean;file:string;mode:string;source:'recorded'|'estimated';label:string;detail:string;key:string;
  session:{meeting:string;name:string;year:number|null;type:string;start:string};total_laps:number|null;track:SceneTrack;drivers:Record<string,DriverMeta>;
  recorded:{status:string;reason?:string;progress?:number;driver?:string;provider?:string;rate?:number}};
-type RawSamples={key:string;t0:number;t1:number;frontier:number;source:'recorded'|'estimated';step:number|null;
+type RawSamples={pits?:Record<string,PitVisit[]>|null;pit_cal?:PitCal|null;key:string;t0:number;t1:number;frontier:number;source:'recorded'|'estimated';step:number|null;
  cars:Record<string,{t:number[];x:number[];y:number[];z:number[]}|{s:(number|null)[];f:number[]}>;timing:Record<string,(number|string|null)[][]>;
  /** Reconstructed racing lines (services/racing_lines.py): lateral offset o (m, left +) and flags q (1 adjusted,
   * 2 uncertain, 4 grid) on a regular grid starting at t0 (session seconds, not relative). */
@@ -104,6 +105,8 @@ export class TrackCurve{
 }
 
 export type Pose={num:string;x:number;y:number;z:number;h:number;d:number;
+ /** pit visit of a timing-only car (pit.ts): phase, team box; always reconstructed */ pit?:PitInfo;
+ /** front-wheel steer (rad) where the pose knows it (pit lane); else the engine uses the circuit's curvature */ steer?:number;
  /** drawn distance along the lap, unwrapped (continuous across the start/finish line; wheels, diagnostics) */ s:number;lapFrac:number;offTrack:boolean;flag:'ok'|'extrapolated'|'stale';speed:number;
  /** Lateral placement: 'source' as recorded/estimated, 'recon' shifted by the reconstruction (uncertain/grid flags). */
  lateral:'source'|'recon';uncertain:boolean;grid:boolean;offset:number};
@@ -118,12 +121,14 @@ export class Buffer{
  key:string;t0:number;t1:number;frontier:number;source:'recorded'|'estimated';step:number;
  rec=new Map<string,RecCar>();est=new Map<string,EstCar>();timing=new Map<string,{t:number;row:TimingRow}[]>();
  recon=new Map<string,{o:Float32Array;q:Uint8Array}>();rt0=0;rstep=0.25;
+ /** pit visits per car (estimated scenes): absolute session seconds; see pit.ts */ pits=new Map<string,PitVisit[]>();pitCal:PitCal|null=null;
  constructor(r:RawSamples){
   this.key=r.key;this.t0=r.t0;this.t1=r.t1;this.frontier=r.frontier;this.source=r.source;this.step=r.step||0.25;
   for(const [num,c] of Object.entries(r.cars)){
    if('t' in c)this.rec.set(num,{t:Float64Array.from(c.t,v=>v+r.t0),x:Float32Array.from(c.x),y:Float32Array.from(c.y),z:Float32Array.from(c.z)});
    else this.est.set(num,{s:Float64Array.from(c.s,v=>v==null?NaN:v),f:Int8Array.from(c.f)})}
   if(r.recon){this.rt0=r.recon.t0;this.rstep=r.recon.step||0.25;for(const [num,c] of Object.entries(r.recon.cars))this.recon.set(num,{o:Float32Array.from(c.o),q:Uint8Array.from(c.q)})}
+  if(r.pits)for(const [num,v] of Object.entries(r.pits))this.pits.set(num,v);this.pitCal=r.pit_cal||null;
   for(const [num,rows] of Object.entries(r.timing))this.timing.set(num,rows.map(q=>({t:(q[0] as number)+r.t0,row:{pos:q[1] as number|null,laps:(q[2] as number)||0,
    interval:(q[3] as string)||null,gap:(q[4] as string)||null,inPit:!!q[5],retired:!!q[6],stopped:!!q[7],out:!!q[8]}})));
  }

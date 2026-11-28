@@ -9,11 +9,14 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {DRACOLoader} from 'three/examples/jsm/loaders/DRACOLoader.js';
 import type {TrackCurve} from './data';
+import type {PitLaneCfg} from './pit';
 
 type Manifest={version:number;venue:string;name:string;match:string[];glb:string;origin:[number,number];z_offset:number;length:number;step:number;
  centre:{x:number[];y:number[];z:number[]};edges:{left:number[];right:number[]};
  landmarks:{control_line:number;start_line:number;corners:{n:number;station:number;dir:string}[];approx:Record<string,number|string>};
- instances:{poles:number[][];boards:number[][];posts?:number[][]};provenance:Record<string,string[]>};
+ instances:{poles:number[][];boards:number[][];posts?:number[][]};provenance:Record<string,string[]>;
+ /** pit-lane path in driving order (asset frame), and (Lusail) timing loops / team boxes for pit visits (pit.ts) */
+ pit?:{x:number[];y:number[];z:number[]};pit_lane?:PitLaneCfg};
 
 const VENUES:{key:string;re:RegExp;base:string}[]=[{key:'lusail',re:/qatar|lusail|losail/,base:'/venues/lusail/'}];
 
@@ -160,6 +163,24 @@ export async function loadVenue(key:string,renderer:THREE.WebGLRenderer):Promise
   const base=(o.name.match(/^(fence|boards|kerb|line)/)||[''])[0];   // GLTFLoader drops the '.' from Blender names
   const max=base==='fence'?420:base==='boards'?650:base==='kerb'?900:base==='line'?1200:0;
   if(max){m.geometry.computeBoundingSphere();const bs=m.geometry.boundingSphere!;venue.detail.push({obj:m,c:new THREE.Vector3(),r:bs.radius,max})}});
+ // Grandstand seating is one double-sided raked surface: seen from below / behind (trackside cameras behind a stand,
+ // Lusail CAM 3) its underside rendered as a big black slab. The crowd stays on the side that faces up (per mesh, from its
+ // normals: some stands are wound the other way); the underside becomes dim stand structure.
+ {const seats:THREE.Mesh[]=[];scene.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh&&/seating/.test(o.name)&&/crowd/i.test((m.material as THREE.Material)?.name||''))seats.push(m)});
+  if(seats.length){const base=seats[0].material as THREE.Material;const crowd={[THREE.FrontSide]:base.clone(),[THREE.BackSide]:base.clone()} as Record<number,THREE.Material>;
+   crowd[THREE.FrontSide].side=THREE.FrontSide;crowd[THREE.BackSide].side=THREE.BackSide;
+   // night: the stands are floodlit, but no scene light reaches a stand away from the camera's key light, so the crowd read
+   // as a black slab (Lusail T1 stand from CAM 3); the crowd texture carries a modest light of its own
+   if(((res.manifest as {lighting?:string}).lighting||'night')==='night')for(const c of Object.values(crowd)){const sm=c as THREE.MeshStandardMaterial;if(sm.map){sm.emissiveMap=sm.map;sm.emissive=new THREE.Color(1,1,1);sm.emissiveIntensity=0.42;sm.needsUpdate=true}}
+   const under=(side:THREE.Side)=>{const m=new THREE.MeshStandardMaterial({color:0x6e7275,emissive:0x23262a,roughness:0.9,metalness:0.1,side});m.name='seating_underside';return m};
+   const unders={[THREE.FrontSide]:under(THREE.FrontSide),[THREE.BackSide]:under(THREE.BackSide)} as Record<number,THREE.Material>;
+   // a stand built without texture coordinates (Lusail's T1 stand: stepped blocks) sampled one dark texel of the crowd
+   // texture and was black from every side: plain floodlit concrete terraces instead
+   const terrace=new THREE.MeshStandardMaterial({color:0x8d9196,roughness:0.85,metalness:0.05,emissive:((res.manifest as {lighting?:string}).lighting||'night')==='night'?0x24272b:0x000000,side:THREE.DoubleSide});terrace.name='terrace_plain';
+   for(const m of seats){if(!m.geometry.attributes.uv){m.material=terrace;continue}
+    const n=m.geometry.attributes.normal;if(!n)continue;let ny=0;for(let i=0;i<n.count;i+=Math.max(1,Math.floor(n.count/400)))ny+=n.getY(i);
+    const up=ny>=0?THREE.FrontSide:THREE.BackSide,down=ny>=0?THREE.BackSide:THREE.FrontSide;   // mesh-local Y = up (glTF)
+    m.material=crowd[up];const u=new THREE.Mesh(m.geometry,unders[down]);u.name=m.name+'_underside';u.receiveShadow=true;m.add(u)}}}
  for(const p of protos.values())p.removeFromParent();
  // Instanced floodlight poles and heads (positions/headings from the manifest, asset frame).
  const poles=res.manifest.instances.poles;const mtx=new THREE.Matrix4(),q=new THREE.Quaternion(),one=new THREE.Vector3(1,1,1);
@@ -172,6 +193,13 @@ export async function loadVenue(key:string,renderer:THREE.WebGLRenderer):Promise
  if(fp&&posts.length){const im=new THREE.InstancedMesh(fp.geometry,fp.material as THREE.Material,posts.length);im.name='inst:fence_posts';
   posts.forEach((b,i)=>{q.setFromAxisAngle(new THREE.Vector3(0,1,0),b[3]);mtx.compose(W(b[0],b[1],b[2]),q,one);im.setMatrixAt(i,mtx)});im.instanceMatrix.needsUpdate=true;im.computeBoundingSphere();venue.root.add(im)}
  venue.root.add(horizon());
+ // Outer ground: the modelled terrain stops ~1 km out (Lusail's sand: ±1.1 km), and past its edge cameras looked straight
+ // into the background (a hard black shape above the sand at night, Qatar FP2 CAM 3). A wide plane just under the
+ // terrain in the terrain's own material carries it out to the horizon, where the fog takes over.
+ {let best:THREE.Mesh|null=null,area=0;scene.traverse(o=>{const m=o as THREE.Mesh;if(!m.isMesh||!/^(ground|terrain)/.test(o.name))return;m.geometry.computeBoundingBox();const b=m.geometry.boundingBox!;const a=(b.max.x-b.min.x)*(b.max.z-b.min.z);if(a>area){area=a;best=m}});
+  if(best){const b=new THREE.Box3().setFromObject(best);const size=9000;const g=new THREE.PlaneGeometry(size,size,1,1);g.rotateX(-Math.PI/2);
+   const uv=g.attributes.uv as THREE.BufferAttribute;for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*size/40,uv.getY(i)*size/40);
+   const outer=new THREE.Mesh(g,(best as THREE.Mesh).material);outer.name='outer_ground';outer.position.set((b.min.x+b.max.x)/2,b.min.y-0.6,(b.min.z+b.max.z)/2);outer.receiveShadow=false;outer.renderOrder=-1;scene.add(outer)}}
  const bp=protos.get('proto_brake_board');
  if(bp)for(const k of [3,2,1]){const list=res.manifest.instances.boards.filter(b=>b[4]===k);if(!list.length)continue;
   const im=new THREE.InstancedMesh(bp.geometry,new THREE.MeshStandardMaterial({map:boardTex(k),roughness:.5}),list.length);

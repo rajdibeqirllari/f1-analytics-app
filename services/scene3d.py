@@ -242,6 +242,11 @@ class Timeline:
         self.first_ts: float | None = None
         self.last_ts: float | None = None
         self._calib: tuple[int, dict] | None = None
+        # pit_ev[num] = list of (ts, kind): 'in' (InPit loop), 'out' (PitOut loop), 'in_false' (InPit cleared),
+        # 'outseg' (pit-exit mini-sectors flagged 2064: the car is on the pit exit), 'line' (the lap's sector-3 time while
+        # in the pit lane = the car crossing the control line inside the pit lane)
+        self.pit_ev: dict[str, list[tuple[float, str]]] = {}
+        self._visits: dict[str, tuple[int, list[dict]]] = {}
 
     def update(self, events: list) -> None:
         for i in range(self.upto, len(events)):
@@ -269,7 +274,20 @@ class Timeline:
         cur = self.lines.get(num) or {}
         laps_before = lt._int(cur.get('NumberOfLaps')) or 0
         cross = self.crossings.setdefault(num, [])
+        pit_out_msg = delta.get('PitOut') is True or (delta.get('InPit') is False and bool(cur.get('InPit')))
         if ts is not None:
+            pe = self.pit_ev.setdefault(num, [])
+            if delta.get('InPit') is True:
+                pe.append((ts, 'in'))
+            if delta.get('PitOut') is True:
+                pe.append((ts, 'out'))
+            if delta.get('InPit') is False and cur.get('InPit'):
+                pe.append((ts, 'in_false'))
+            if cur.get('InPit') and delta.get('InPit') is not False:
+                secs_d = delta.get('Sectors')
+                s3 = secs_d.get('2') if isinstance(secs_d, dict) else (secs_d[2] if isinstance(secs_d, list) and len(secs_d) > 2 else None)
+                if isinstance(s3, dict) and s3.get('Value'):
+                    pe.append((ts, 'line'))
             secs = delta.get('Sectors')
             items = secs.items() if isinstance(secs, dict) else enumerate(secs or [])
             old_secs = lt._as_list(cur.get('Sectors'))
@@ -287,13 +305,17 @@ class Timeline:
                     old = lt._int((old_segs[gi] or {}).get('Status')) if gi < len(old_segs) and isinstance(old_segs[gi], dict) else 0
                     if new and not old and new != 2064:   # 2064 = in the pit lane, not a track position
                         cross.append((ts, laps_before, 'seg', (si, gi)))
+                    elif new == 2064 and old != 2064 and si == 0 and gi <= 1:
+                        pe.append((ts, 'outseg'))
                 if si < 2 and sec.get('Value'):
                     cross.append((ts, laps_before, 'sec', si))
         merged = lt.merge(cur, delta)
         self.lines[num] = merged
         laps_after = lt._int(merged.get('NumberOfLaps')) or 0
         if ts is not None and laps_after > laps_before:
-            cross.append((ts, laps_after, 'line', None))
+            # The feed counts the in-lap when the car leaves the pit lane (NumberOfLaps rises with PitOut): that is not a
+            # crossing of the line on the circuit (the car is at the pit exit), so it is kept out of the track anchors.
+            cross.append((ts, laps_after, 'pitline' if pit_out_msg else 'line', None))
             lap_time = lt.clock_seconds((merged.get('LastLapTime') or {}).get('Value'))
             self.laps.setdefault(num, []).append((ts, lap_time))
         if not self.seg_counts:
@@ -355,6 +377,81 @@ class Timeline:
             return sum(counts[:key + 1]) / total
         return None
 
+    def pit_visits(self, num: str) -> list[dict]:
+        """The car's pit-lane visits from the timing feed alone, in order:
+        dict(t_in, t_line, t_out, out_src) where t_in = InPit loop (None: already in the pit lane before the data starts),
+        t_line = the car crossing the control line inside the pit lane (lap's sector-3 time, None if not sent),
+        t_out = PitOut loop (None: still in the pit lane at the newest data), out_src 'loop' | 'inferred' (from the
+        pit-exit mini-sectors, ~3 s after the loop, when the PitOut message itself was before the data)."""
+        ev = self.pit_ev.get(num) or []
+        cross = self.crossings.get(num) or []
+        hit = self._visits.get(num)
+        if hit and hit[0] == (len(ev), len(cross)):
+            return hit[1]
+        track_t = [c[0] for c in cross if c[2] != 'pitline']     # real track crossings (2064 pit segments never are)
+
+        def on_track_between(a: float, b: float) -> bool:
+            i = bisect_right(track_t, a)
+            return i < len(track_t) and track_t[i] < b
+
+        def last_track_before(b: float) -> float | None:
+            i = bisect_right(track_t, b) - 1
+            return track_t[i] if i >= 0 else None
+
+        out: list[dict] = []
+        cur: dict | None = None
+        last_out: float | None = None
+
+        def entered_unseen(t_out: float) -> dict:
+            # out of the pit lane without an InPit message we saw: in the pit lane since the data began (no track
+            # crossing before), or it came in unflagged (red flag) after its last track crossing (t_free)
+            return dict(t_in=None, t_line=None, t_out=t_out, out_src='loop', t_free=last_track_before(t_out))
+
+        for ts, kind in ev:
+            if kind == 'in':
+                if cur is None:
+                    cur = dict(t_in=ts, t_line=None, t_out=None, out_src=None, t_free=None)
+            elif kind == 'line':
+                if cur is not None and cur['t_line'] is None and cur['t_in'] is not None and ts - cur['t_in'] < 15:
+                    cur['t_line'] = ts
+            elif kind in ('out', 'in_false'):
+                if cur is not None:
+                    cur.update(t_out=ts, out_src='loop')
+                    out.append(cur)
+                    cur = None
+                    last_out = ts
+                elif kind == 'out' and (last_out is None or on_track_between(last_out, ts)):
+                    out.append(entered_unseen(ts))
+                    last_out = ts
+            elif kind == 'outseg' and (last_out is None or on_track_between(last_out, ts)):
+                # the exit mini-sectors flip ~3 s after the PitOut loop (FP2 2026: 2.4-3.0 s); a car held at the exit
+                # (red flag restart) flips them later, which is why only an exit with track running since counts
+                t = ts - 3.0
+                if cur is not None:
+                    cur.update(t_out=max(t, cur['t_in'] + 1), out_src='inferred')
+                    out.append(cur)
+                    cur = None
+                else:
+                    v = entered_unseen(t)
+                    v['out_src'] = 'inferred'
+                    out.append(v)
+                last_out = ts
+        if cur is not None:
+            out.append(cur)
+        # InPit set and cleared within a few seconds: noise right after track running, but after a long time without any
+        # track crossing it is the exit of a visit that was never flagged in (red flag: BOR, Qatar FP2 2026)
+        kept = []
+        for v in out:
+            if v['t_in'] is not None and v['t_out'] is not None and v['t_out'] - v['t_in'] < 5:
+                free = last_track_before(v['t_in'])
+                if free is None or v['t_in'] - free < 20:
+                    continue
+                v = dict(v, t_in=None, t_line=None, t_free=free)
+            kept.append(v)
+        out = kept
+        self._visits[num] = ((len(ev), len(cross)), out)
+        return out
+
     def state_at(self, num: str, t: float):
         st = self.state.get(num) or []
         i = bisect_right([r[0] for r in st], t) - 1
@@ -379,12 +476,17 @@ class Estimator:
         """(time, cumulative metres) pairs, strictly increasing in both."""
         cross = self.tl.crossings.get(num) or []
         hit = self._anchors.get(num)
-        key = len(cross) * 1000 + len(self.tl.calibration())
+        key = (len(cross), len(self.tl.calibration()), len(self.tl.pit_ev.get(num) or ()))
         if hit and hit[0] == key:
             return hit[1]
         L = self.track.length
+        # nothing inside a pit visit is a track position (the car is in the pit lane)
+        spans = [(v['t_in'] if v['t_in'] is not None else (v['t_free'] + 1e-6 if v.get('t_free') is not None else -math.inf),
+                  v['t_out'] if v['t_out'] is not None else math.inf) for v in self.tl.pit_visits(num)]
         out: list[tuple[float, float]] = []
         for ts, laps, kind, k in cross:
+            if kind == 'pitline' or any(a <= ts <= b + 0.5 for a, b in spans):
+                continue
             if kind == 'line':
                 d = laps * L
             else:
@@ -615,6 +717,53 @@ def pit_lane_from(rec: Recorded, tl: Timeline) -> list[list[float]] | None:
     return None
 
 
+# ------------------------------------------------------------------ pit visits (timing-only cars)
+
+PIT_ANCHOR_WINDOW = 180.0   # seconds before the entry loop / after the exit loop whose track anchors are sent
+
+
+def pit_payload(tl: Timeline, est: Estimator) -> tuple[dict | None, dict | None]:
+    """Every car's pit visits for the browser, which reconstructs the movement along the venue's pit lane.
+
+    Per visit (absolute session seconds): t_in / t_line / t_out (see Timeline.pit_visits), src ('loop' | 'inferred'), and
+    the car's own track anchors around it: `pre` = the last ones before the entry loop, `post` = the first ones after the
+    exit loop, as [time, cumulative metres on the scene's centreline]. Nothing here says where the car stopped or for
+    how long: the feed has no such signal. pit_cal: what the session's complete visits say about the pit-lane transit."""
+    pits: dict[str, list] = {}
+    complete, line_dt = [], []
+    for num in tl.crossings:
+        vis = tl.pit_visits(num)
+        if not vis:
+            continue
+        A = est.anchors(num)
+        at = [a[0] for a in A]
+        rows = []
+        for v in vis:
+            d = dict(t_in=_r3(v['t_in']), t_line=_r3(v['t_line']), t_out=_r3(v['t_out']), src=v['out_src'], t_free=_r3(v.get('t_free')))
+            ref = v['t_in'] if v['t_in'] is not None else v.get('t_free')
+            if ref is not None:       # entry loop, or (entered unflagged) the last track crossing before the visit
+                i = bisect_right(at, ref + 1e-6)
+                d['pre'] = [[round(t, 3), round(s, 1)] for t, s in A[max(0, i - 8):i] if ref - t < PIT_ANCHOR_WINDOW]
+            if v['t_out'] is not None:
+                j = bisect_right(at, v['t_out'])
+                d['post'] = [[round(t, 3), round(s, 1)] for t, s in A[j:j + 8] if t - v['t_out'] < PIT_ANCHOR_WINDOW]
+            if v['t_in'] is not None and v['t_out'] is not None and v['out_src'] == 'loop':
+                complete.append(v['t_out'] - v['t_in'])
+            if v['t_in'] is not None and v['t_line'] is not None:
+                line_dt.append(v['t_line'] - v['t_in'])
+            rows.append(d)
+        pits[num] = rows
+    if not pits:
+        return None, None
+    cal = dict(visits=len(complete), transit_min=round(min(complete), 2) if len(complete) >= 3 else None,
+               line_dt=round(float(np.median(line_dt)), 2) if len(line_dt) >= 3 else None)
+    return pits, cal
+
+
+def _r3(v):
+    return None if v is None else round(float(v), 3)
+
+
 # ------------------------------------------------------------------ scene manager
 
 class SceneManager:
@@ -740,6 +889,7 @@ class SceneManager:
         cars: dict[str, Any] = {}
         est_step = None
         recon = None
+        pits, pit_cal = None, None
         if use_rec:
             span = t1 - t0
             stride = 1 if span <= 120 else 2 if span <= 300 else 4
@@ -766,6 +916,7 @@ class SceneManager:
                     continue
                 cars[num] = dict(s=[None if np.isnan(v) else round(float(v), 1) for v in s], f=f.tolist())
             recon = self._estimated_recon(tl, track, est, feed, t0, t1, step, frontier)
+            pits, pit_cal = pit_payload(tl, est)
         # Classification at the window start plus every change inside it: the HUD shows what the feed said at the
         # displayed instant (position, laps, official interval), never a position-derived order.
         timing = {}
@@ -776,7 +927,7 @@ class SceneManager:
                 timing[num] = [[round(r[0] - t0, 3), r[1], r[2], r[3], r[4], int(r[5]), int(r[6]), int(r[7]), int(r[8])] for r in rows]
         return dict(key=f"{feed.path.name}|{feed.mode}|{'recorded' if use_rec else 'estimated'}", t0=t0, t1=t1,
                     frontier=frontier, source='recorded' if use_rec else 'estimated',
-                    cars=cars, step=est_step, timing=timing, recon=recon)
+                    cars=cars, step=est_step, timing=timing, recon=recon, pits=pits, pit_cal=pit_cal)
 
     def _estimated_recon(self, tl, track, est, feed, t0, t1, step, frontier):
         """Reconstructed lines for timing-only cars. A finished recording is reconstructed over its whole timeline

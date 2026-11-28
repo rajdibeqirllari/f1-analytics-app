@@ -8,11 +8,14 @@ import {labelTexture,makeCar,type CarObject} from './car';
 import {loadVenue,nightEnvironment,venueKey,type Venue,type Alignment} from './venue';
 import {MiniMap} from './minimap';
 import {isDetailed,loadRegistry,makeDetailedCar,previewAvailable,resolveModel,type DetailedCar} from './models';
+import {PitLane,PitMotion,type PitInfo,type PitLaneCfg} from './pit';
 
 export type CameraMode='pod'|'broadcast'|'cockpit';
 export type Hud={elapsed:number|null;utc:number|null;num:string|null;auto:boolean;code:string;name:string;team:string;color:string;timing:TimingRow|null;totalLaps:number|null;
  ahead:{code:string;color:string;m:number}|null;behind:{code:string;color:string;m:number}|null;flag:'ok'|'extrapolated'|'stale'|'none';
  cam:string;battle:string|null;buffering:boolean;error:string;onTrack:number;ghosted:boolean;
+ /** selected car's pit visit (timing-only cars: reconstructed route); pitLane: whether this scene can draw pit visits */
+ pit:PitInfo|null;pitLane:boolean;
  venue:{name:string;status:'loading'|'ready'|'off'|'error';align:Alignment|null;why:string}|null;
  lines:{mode:LinesMode;available:boolean;selected:'source'|'recon';uncertain:boolean;grid:boolean;adjustedNow:number;uncertainNow:number};models:{count:number;preview:boolean;previewAvailable:boolean;labels:string[];constructors:number;mapped:string[];generic:string[];season:number|null;previewUsed:number}};
 
@@ -57,6 +60,8 @@ export class BroadcastEngine{
  motion=new FieldMotion();
  /** Source clock of the last feed update (diagnostics) and the last frame's duration in seconds (camera easing). */
  srcClock:number|null=null;frameDt=1/60;
+ /** Pit lane of the venue (pit.ts) for timing-only cars' pit visits, its painted team boxes, and the pit-wall camera. */
+ pitMotion=new PitMotion();pitLane:PitLane|null=null;pitMarks:THREE.Group|null=null;pitCamOn=false;pitCamArc=NaN;pitCamH=6.2;pitOcc=0;pitPoles:{x:number;y:number}[]|null=null;
  feed:FeedInfo|null=null;focus:string|null=null;mode:CameraMode='pod';source='auto';
  /** Where samples come from (Live: the engine's feed; Replay: the loaded replay) and, on Replay, the page's own
   * classification at the displayed instant (the replay payload has no timing feed). */
@@ -91,6 +96,7 @@ export class BroadcastEngine{
   this.scene.add(this.key,this.key.target);
   this.renderer.shadowMap.enabled=true;this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;
   this.scene.add(this.world);
+  this.motion.pits=this.pitMotion;
   this.ro=new ResizeObserver(()=>this.resize());this.ro.observe(el);this.resize();
   this.timer=setInterval(()=>this.pump(),250);
   (window as any).__rhxBroadcast=this;   // inspection hook for checks in the browser console
@@ -107,7 +113,8 @@ export class BroadcastEngine{
   for(const c of this.cars.values())if(isDetailed(c)){for(const m of c.mats)m.dispose();(c.label.material as THREE.SpriteMaterial).map?.dispose();c.group.removeFromParent()}
   this.world.traverse(o=>{const m=o as THREE.Mesh;if(m.geometry)m.geometry.dispose();const mat=(m as any).material;
    if(mat){for(const x of Array.isArray(mat)?mat:[mat]){(x as any).map?.dispose?.();x.dispose()}}});
-  this.occluders=[];this.world.clear();this.proc=new THREE.Group();this.far=new THREE.Group();this.cars.clear();this.labels.clear()}
+  this.occluders=[];this.world.clear();this.proc=new THREE.Group();this.far=new THREE.Group();this.cars.clear();this.labels.clear();
+  this.pitLane=null;this.pitMarks=null;this.pitPoles=null;this.pitMotion.setLane(null,new Map());this.pitCamOn=false}
 
  resetMotion(){this.gen++;this.inflight?.abort();this.inflight=null;this.buf=null;this.prev=null;this.motion.clear();
   this.site=-1;this.lookReady=false;this.camReady=false;this.battle=null;this.lastFetch=0}
@@ -173,6 +180,7 @@ export class BroadcastEngine{
     const r=v.place(tr,info.track.frame);this.venueState={name:v.manifest.name,status:r.ok?'ready':'off',align:v.align,why:r.why};
     if(!r.ok){v.dispose();return}
     this.venue=v;this.world.add(v.root);this.proc.visible=false;this.far.visible=false;this.lightVenue();this.sites=this.venueSites(tr,v);this.site=-1;
+    try{this.setupPit(tr,v,info)}catch(e){console.warn('pit lane',e)}
     (window as any).__rhxVenue={bytes:v.bytes,loadMs:Math.round(v.loadMs),align:v.align}})
    .catch(e=>{if(gen===this.venueGen)this.venueState={name:vk,status:'error',align:null,why:(e as Error).message}})}
  }
@@ -418,7 +426,7 @@ export class BroadcastEngine{
    car.group.rotation.set(0,p.h,pitch);
    if(isDetailed(car)){car.wheels.forEach((w,k)=>{w.rotation.z=-(p.s%2000)/(car.radii[k]||0.355)});
     // steer with the circuit's curvature at this point (the feed has no steering data)
-    const a2=tr.at(p.d+6),b2=tr.at(p.d-6);let dh=a2.h-b2.h;dh=(dh+Math.PI*3)%(Math.PI*2)-Math.PI;const st=THREE.MathUtils.clamp(Math.atan(3.4*dh/12)*1.15,-0.35,0.35);
+    const a2=tr.at(p.d+6),b2=tr.at(p.d-6);let dh=a2.h-b2.h;dh=(dh+Math.PI*3)%(Math.PI*2)-Math.PI;const st=p.steer??THREE.MathUtils.clamp(Math.atan(3.4*dh/12)*1.15,-0.35,0.35);
     for(const s of car.steer)s.rotation.y=st;
     // detailed model (livery decals) by on-screen size, not raw distance: zoomed Broadcast cameras sit 100-300 m away
     const dist=car.group.position.distanceTo(this.camera.position);const zoom=Math.max(1,Math.tan(THREE.MathUtils.degToRad(23))/Math.tan(THREE.MathUtils.degToRad(this.camera.fov/2)));
@@ -434,7 +442,7 @@ export class BroadcastEngine{
   // separated honestly, so they are drawn see-through instead of being given an invented side-by-side line.
   const ghosts=new Set<string>();
   // Raw view only: reconstructed lines separate the cars instead (no see-through workaround there).
-  if(info.source==='estimated'&&this.lines==='raw'){const list=[...all.values()].sort((a,b)=>a.d-b.d);
+  if(info.source==='estimated'&&this.lines==='raw'){const list=[...all.values()].filter(q=>!q.pit).sort((a,b)=>a.d-b.d);
    for(let i=0;i<list.length;i++){const a=list[i],b=list[(i+1)%list.length];if(a===b)continue;const gap=((b.d-a.d)%tr.length+tr.length)%tr.length;if(gap<6.5){ghosts.add(a.num);ghosts.add(b.num)}}}
   for(const [num,car] of this.cars){const g=ghosts.has(num)&&!(num===sel&&this.mode!=='broadcast');if(g!==car.ghost){car.ghost=g;
    for(const m of car.mats){m.transparent=g;m.opacity=g?0.32:1;m.depthWrite=!g;m.needsUpdate=true}}}
@@ -456,10 +464,77 @@ export class BroadcastEngine{
   if(now-this.lastHud>200){this.lastHud=now;this.emitHud(D,buf,all,sel,auto,tr)}
  }
 
+ // ------------------------------------------------------------- pit lane
+ /** The venue's pit-lane path (manifest `pit`, every venue) in the scene, parking slots per car, and (where the venue has
+  * them: Lusail `pit_lane.boxes`) the painted team boxes. Timing-only cars then follow it on their pit visits. */
+ setupPit(tr:TrackCurve,v:Venue,info:SceneInfo){
+  const m=v.manifest;if(!m.pit?.x?.length||m.pit.x.length<4)return;
+  const pts=m.pit.x.map((x,i)=>v.toScene(x,m.pit!.y[i]));
+  const lane=new PitLane(tr,pts,m.pit_lane||null);
+  const slots=lane.assign(info.drivers,(x,y)=>v.toScene(x,y),v.align?.rot||0);
+  this.pitLane=lane;this.pitMotion.setLane(lane,slots);this.motion.snapAll();
+  // painted boxes: one outline per car slot in its team colour, a white stop bar at the nose, the team name on the apron
+  const marked=[...slots.values()].filter(s=>s.marked);if(!marked.length)return;
+  const g=new THREE.Group();g.name='pit_boxes';const colorOf=new Map<string,string>();for(const [num,sl] of slots)if(sl.marked&&info.drivers[num]&&!colorOf.has(sl.team))colorOf.set(sl.team,info.drivers[num].color);
+  const meshes:THREE.Object3D[]=[];v.root.traverse(o=>{if((o as THREE.Mesh).isMesh&&/^pit/.test(o.name)&&!/building/.test(o.name))meshes.push(o)});
+  const ray=new THREE.Raycaster();const surf=(x:number,y:number)=>{const z0=v.heightAt(x,y,'__pitbox');ray.set(W(x,y,z0+4),new THREE.Vector3(0,-1,0));ray.far=10;const h=ray.intersectObjects(meshes,false)[0];return h?h.point.y:z0};
+  const flat=(cx:number,cy:number,h:number,len:number,wid:number,mat:THREE.Material,lift=0.025)=>{const geo=new THREE.PlaneGeometry(len,wid);geo.rotateX(-Math.PI/2);const me=new THREE.Mesh(geo,mat);
+   me.position.copy(W(cx,cy,surf(cx,cy)+lift));me.rotation.y=h;me.receiveShadow=true;me.renderOrder=1;return me};
+  const paint=(c:string)=>new THREE.MeshStandardMaterial({color:new THREE.Color(c),roughness:0.62,metalness:0,envMapIntensity:0.35,polygonOffset:true,polygonOffsetFactor:-2});
+  const white=paint('#d8d8d6');const byTeam=new Map<string,typeof marked>();for(const s of marked){const l=byTeam.get(s.team)||[];l.push(s);byTeam.set(s.team,l)}
+  for(const [team,list] of byTeam){const col=colorOf.get(team)||'#bbbbbb';
+   const tm=paint(col);const L2=lane.slotLen,Wd=lane.slotW,th=0.14;
+   for(const s of list){const c=Math.cos(s.h),sn=Math.sin(s.h);const at=(f:number,l:number)=>({x:s.x+c*f-sn*l,y:s.y+sn*f+c*l});
+    for(const [f,l,len,wid] of [[0,Wd/2,L2,th],[0,-Wd/2,L2,th],[-L2/2,0,th,Wd],[L2/2,0,th,Wd]] as const){const p=at(f,l);g.add(flat(p.x,p.y,s.h,len,wid,tm))}
+    const bar=at(L2/2-0.9,0);g.add(flat(bar.x,bar.y,s.h,0.3,Wd*0.8,white,0.03));
+    for(const f of [1.8,-1.6])for(const l of [0.8,-0.8]){const p=at(f,l);g.add(flat(p.x,p.y,s.h,0.55,0.45,white,0.03))}}   // wheel marks
+   // team name on the apron beside the garages, readable from the pit wall
+   const mid={x:list.reduce((a,s)=>a+s.x,0)/list.length,y:list.reduce((a,s)=>a+s.y,0)/list.length};const h=list[0].h;const side=Math.sign(lane.work);
+   const nx=-Math.sin(h)*side,ny=Math.cos(h)*side;const cv=document.createElement('canvas');cv.width=512;cv.height=64;const x=cv.getContext('2d')!;
+   x.fillStyle='rgba(0,0,0,0)';x.fillRect(0,0,512,64);x.fillStyle='#e9e9e6';x.font='700 44px "RHX Shoulders","Barlow",system-ui,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(team.toUpperCase(),256,34);
+   const tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;tex.anisotropy=8;
+   const tmat=new THREE.MeshStandardMaterial({map:tex,transparent:true,roughness:0.7,envMapIntensity:0.3,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2});
+   const label=flat(mid.x+nx*(Wd/2+0.75),mid.y+ny*(Wd/2+0.75),h+(side<0?Math.PI:0),9,1.1,tmat,0.03);g.add(label)}
+  this.pitMarks=g;this.world.add(g)}
+
+ /** Broadcast camera for a car in the pit lane: on the pit wall, a little ahead of the car, raised so the car and its
+  * box are in frame under the building's canopy; it dollies along with the car and re-checks its line of sight. */
+ pitCam(me:Pose,now:number){
+  const lane=this.pitLane!,v=this.venue!,cam=this.camera,dt=this.frameDt;
+  const q=lane.nearest(me.x,me.y);const stopped=me.pit?.phase==='stopped';
+  const side=-Math.sign(lane.work),wall=5.6;
+  // keep the lens clear of floodlight poles (they stand on the pit wall at Lusail): first offset ahead of the car whose
+  // camera point is ≥ 8 m from every pole; the dolly eases to a new offset instead of cutting
+  const poles=this.pitPoles||(this.pitPoles=v.manifest.instances.poles.map(o=>v.toScene(o[0],o[1])));
+  const eyeAt=(a:number)=>{const p=lane.at(a);return {x:p.x-p.ty*side*wall,y:p.y+p.tx*side*wall}};
+  const offs=stopped?[17,22,13,27,9,32]:[24,30,19,35,14,40];
+  const off=offs.find(o=>{const e=eyeAt(q.a+o);return poles.every(pp=>(pp.x-e.x)**2+(pp.y-e.y)**2>=64)})??offs[0];
+  const want=Math.max(0,Math.min(lane.n-1,q.a+off));
+  const cut=!this.pitCamOn||!Number.isFinite(this.pitCamArc);
+  if(cut){this.pitCamArc=want;this.lookReady=false;this.cutAt=now;this.pitCamOn=true;this.pitCamH=6.2;this.pitOcc=0}
+  else this.pitCamArc+=(want-this.pitCamArc)*(1-Math.exp(-dt/1.4));
+  const p=lane.at(this.pitCamArc);const nx=-p.ty*side,ny=p.tx*side;
+  const ex=p.x+nx*wall,ey=p.y+ny*wall;const ground=v.heightAt(ex,ey,'__pitcam');
+  const target=W(me.x,me.y,v.heightAt(me.x,me.y,me.num)+0.6);
+  // line of sight to the car: the pit wall, canopy columns and the building's terraces must not block it
+  if(cut||now-this.pitOcc>500){this.pitOcc=now;const blocked=(h:number)=>{const e=W(ex,ey,ground+h);const d=target.clone().sub(e);const len=d.length();this.ray.set(e,d.normalize());this.ray.far=len-2.5;return this.ray.intersectObjects(this.occluders,false).length>0};
+   if(blocked(this.pitCamH)){const alt=[6.2,8.5,4.6,11,13.5].find(h=>!blocked(h));if(alt!==undefined)this.pitCamH=alt}}
+  const eye=W(ex,ey,ground+this.pitCamH);
+  if(!this.lookReady){this.look.copy(target);this.lookReady=true}else this.look.lerp(target,1-Math.exp(-dt/0.18));
+  cam.position.copy(eye);cam.lookAt(this.look);
+  const dist=eye.distanceTo(this.look);const span=stopped?13:10;const hHalf=Math.atan(span/(2*dist*0.5));
+  const vf=THREE.MathUtils.clamp(2*THREE.MathUtils.radToDeg(Math.atan(Math.tan(hHalf)/cam.aspect)),8,55);
+  this.fov=cut?vf:this.fov+(vf-this.fov)*(1-Math.exp(-dt/0.5));
+  if(Math.abs(cam.fov-this.fov)>0.01||cam.near!==0.1){cam.fov=this.fov;cam.near=0.1;cam.updateProjectionMatrix()}}
+
  placeCamera(me:Pose|null,all:Map<string,Pose>,sel:string|null,tr:TrackCurve,now:number){
   const cam=this.camera;const dt=this.frameDt;   // real frame time: camera easing is frame-rate independent
   if(!me){const p=this.lastSel;if(!p&&!this.camReady){const c=tr.at(0);cam.position.copy(W(c.x,c.y,c.z+60));cam.lookAt(W(c.x+Math.cos(c.h)*120,c.y+Math.sin(c.h)*120,c.z));this.camReady=true}return}
-  if(this.mode==='broadcast'){this.broadcastCam(me,all,tr,now);return}
+  // pit camera only inside the pit lane proper (entry loop region to the exit loop): on the exit road it ended up beside
+  // or above the car (Qatar FP2, LIN 0:30)
+  const inLane=me.pit&&this.pitLane?(()=>{const a=this.pitLane!.nearest(me.x,me.y).a;return a>this.pitLane!.aIn-60&&a<this.pitLane!.aOut+15})():false;
+  if(this.mode==='broadcast'){if(me.pit&&this.pitLane&&this.venue&&inLane&&(me.offTrack||me.pit.phase==='stopped')){this.pitCam(me,now);return}
+   if(this.pitCamOn){this.pitCamOn=false;this.site=-1}this.broadcastCam(me,all,tr,now);return}
   const car=this.cars.get(me.num)!;const cockpit=this.mode==='cockpit';
   const mount=isDetailed(car)?(cockpit?car.mounts.cockpit:car.mounts.pod).clone():cockpit?new THREE.Vector3(0.0,0.87,0):new THREE.Vector3(-0.74,1.31,0);
   const eye=car.group.localToWorld(mount);
@@ -486,8 +561,13 @@ export class BroadcastEngine{
   if(this.site<0||!sites[this.site]){this.site=pick();cut=true}
   else{const s=sites[this.site];const x=rel(s);const out=!inWin(s);if(out||(x<-90&&now-this.cutAt>3000)){const nx=pick();if(nx!==this.site){this.site=nx;cut=true}}}
   // Venue scenes: never stay on a camera whose view of the car is blocked (stands, poles, the gantry).
-  if(this.venue&&this.occluders.length&&(cut||now-this.occCheck>500)){this.occCheck=now;
-   const blocked=(k:number)=>{const p=sites[k].pos,t=W(me.x,me.y,me.z+0.7);const d=t.clone().sub(p);const len=d.length();this.ray.set(p,d.normalize());this.ray.far=len-3;return this.ray.intersectObjects(this.occluders,false).length>0};
+  if(this.venue&&this.occluders.length&&(cut||(now-this.occCheck>500&&now-this.cutAt>2500))){this.occCheck=now;   // no re-cut within 2.5 s of the last cut (two partly blocked sites flipped back and forth)
+   // the whole shot, not only the car: a floodlight pole between the camera and the frame's centre (battle framing)
+   // left the car visible but split the picture (Qatar FP2, CAM 3); rays to the car, its battle partner, the framed
+   // centre and 1.5 m either side of the car across the view
+   const pts=():THREE.Vector3[]=>{const c=W(me.x,me.y,me.z+0.7);const o=this.battle?all.get(this.battle):null;const list=[c];if(o){const oc=W(o.x,o.y,o.z+0.7);list.push(oc,c.clone().add(oc).multiplyScalar(0.5))}return list};
+   const blocked=(k:number)=>{const p=sites[k].pos;for(const t of pts()){const side=new THREE.Vector3().subVectors(t,p).cross(new THREE.Vector3(0,1,0)).setLength(1.5);
+    for(const q of [t,t.clone().add(side),t.clone().sub(side)]){const d=q.clone().sub(p);const len=d.length();this.ray.set(p,d.normalize());this.ray.far=len-3;if(this.ray.intersectObjects(this.occluders,false).length)return true}}return false};
    if(blocked(this.site)){const order=sites.map((s,k)=>k).filter(k=>k!==this.site&&inWin(sites[k])).sort((a,b)=>rel(sites[b])-rel(sites[a]));
     const alt=order.find(k=>!blocked(k));if(alt!==undefined){this.site=alt;cut=true}}}
   if(cut){this.cutAt=now;this.lookReady=false}
@@ -509,12 +589,12 @@ export class BroadcastEngine{
 
  emitHud(D:number,buf:Buffer|null,all:Map<string,Pose>,sel:string|null,auto:boolean,tr:TrackCurve){
   const info=this.info!;const m=sel?info.drivers[sel]:null;const p=sel?all.get(sel):undefined;
-  const nb=sel?neighbours(all,sel,tr.length):{ahead:null,behind:null};
+  const nb=sel&&!(p?.pit&&p.offTrack)?neighbours(all,sel,tr.length):{ahead:null,behind:null};   // no "ahead on track" for a car in the pit lane
   const nm=(q:{num:string;m:number}|null)=>q?{code:info.drivers[q.num]?.code||q.num,color:info.drivers[q.num]?.color||'#888',m:q.m}:null;
   let onTrack=0;for(const q of all.values())if(!q.offTrack)onTrack++;
   this.onHud({elapsed:Number.isFinite(D)&&this.feed?.start?D-this.feed.start:null,utc:Number.isFinite(D)?D:null,num:sel,auto,code:m?.code||'',name:m?.name||'',team:m?.team||'',color:m?.color||'#62d7da',
    timing:sel?this.timingOf(sel,D,buf):null,totalLaps:info.total_laps,ahead:nm(nb.ahead),behind:nm(nb.behind),flag:p?p.flag:'none',
-   cam:this.mode==='broadcast'&&this.site>=0?this.sites[this.site]?.name||'':'',battle:this.mode==='broadcast'&&this.battle?info.drivers[this.battle]?.code||null:null,
+   cam:this.mode==='broadcast'?(this.pitCamOn?'PIT LANE':this.site>=0?this.sites[this.site]?.name||'':''):'',pit:p?.pit??null,pitLane:!!this.pitLane,battle:this.mode==='broadcast'&&this.battle?info.drivers[this.battle]?.code||null:null,
    buffering:!buf,error:this.fetchErr,onTrack,ghosted:this.ghosted,venue:this.venueState,
    lines:{mode:this.lines,available:!!buf&&buf.recon.size>0,selected:p?.lateral||'source',uncertain:!!p?.uncertain,grid:!!p?.grid,
     adjustedNow:[...all.values()].filter(q=>q.lateral==='recon').length,uncertainNow:[...all.values()].filter(q=>q.uncertain).length},

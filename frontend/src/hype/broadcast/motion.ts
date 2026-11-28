@@ -14,6 +14,7 @@
  *     routine update. Steps are in display seconds, so pause freezes, replay speed scales and frame rate doesn't matter.
  */
 import type {Buffer,LinesMode,Pose,TrackCurve} from './data';
+import type {PitMotion} from './pit';
 
 export type Flag='ok'|'extrapolated'|'stale';
 export type MotionMode='smooth'|'raw';
@@ -149,7 +150,9 @@ export class FieldMotion{
  states=new Map<string,MotionState>();cache=new WeakMap<Buffer,Map<string,CarSamples|null>>();hints=new Map<string,number>();mode:MotionMode='smooth';
  lastD=NaN;missing=new Map<string,number>();diag=new Map<string,CarDiag>();errs:number[]=[];
  trace:TraceRow[]=[];traceOn=false;traceNum:string|null=null;snapsBy={seek:0,error:0,appear:0};frames=0;
- snapAll(){this.states.clear();this.missing.clear();this.lastD=NaN;for(const d of this.diag.values())d.lastS=NaN}
+ /** Pit visits of timing-only cars (pit.ts): when set, a car inside a visit is drawn from its reconstructed pit route. */
+ pits:PitMotion|null=null;lastPoses=new Map<string,Pose>();
+ snapAll(){this.states.clear();this.missing.clear();this.lastD=NaN;this.pits?.snapAll();this.lastPoses.clear();for(const d of this.diag.values())d.lastS=NaN}
  clear(){this.snapAll();this.hints.clear()}
  samples(buf:Buffer,tr:TrackCurve,num:string):CarSamples|null{let c=this.cache.get(buf);if(!c){c=new Map();this.cache.set(buf,c)}
   if(c.has(num))return c.get(num)!;let out:CarSamples|null=null;
@@ -162,8 +165,15 @@ export class FieldMotion{
   return null}
  frame(buf:Buffer|null,prev:Buffer|null,tr:TrackCurve,D:number,lines:LinesMode,info:{w:number;dw:number;src:number}):Map<string,Pose>{
   const out=new Map<string,Pose>();const L=tr.length;const dD=Number.isFinite(this.lastD)?D-this.lastD:0;this.lastD=D;this.frames++;
-  const nums=new Set<string>();for(const b of [buf,prev])if(b){for(const k of b.rec.keys())nums.add(k);for(const k of b.est.keys())nums.add(k)}
-  for(const num of nums){const got=this.raw([buf,prev],tr,num,D);
+  const nums=new Set<string>();for(const b of [buf,prev])if(b){for(const k of b.rec.keys())nums.add(k);for(const k of b.est.keys())nums.add(k);for(const k of b.pits.keys())nums.add(k)}
+  const pb=buf&&buf.pits.size?buf:prev&&prev.pits.size?prev:null;const kS=tr.length/tr.serverLength;
+  for(const num of nums){
+   // inside a pit visit (estimated scenes with a venue pit lane): the reconstructed pit route, not the track estimate
+   if(this.pits&&pb){const vis=pb.pits.get(num);const pr=vis?this.pits.frame(num,vis,D,dD,tr,kS,pb.frontier,this.lastPoses.get(num)??null):null;
+    if(pr){const p=pr.pose;out.set(num,p);this.missing.delete(num);
+     // keep the track reconciler's state on the drawn car, so leaving the pit lane continues from here (no step)
+     this.states.set(num,{s:p.s,v:pr.speed,c:0,vr:pr.speed,o:0,oInit:true,h:p.h});const dg=this.diag.get(num);if(dg)dg.lastS=NaN;continue}}
+   const got=this.raw([buf,prev],tr,num,D);
    // no target (pit lane in estimated mode, no data yet): hidden; after 1.5 display s the car reappears by snapping
    if(!got){const g=this.missing.get(num);if(g==null)this.missing.set(num,D);else if(Math.abs(D-g)>1.5)this.states.delete(num);continue}
    this.missing.delete(num);
@@ -185,7 +195,7 @@ export class FieldMotion{
    if(this.traceOn&&(this.traceNum==null||this.traceNum===num)){
     this.trace.push({w:info.w,dw:info.dw,D,src:info.src,num,raw:r.s,s:m.s,v:m.v,vr:r.v,e:st.e,age:r.age,lead:b.frontier-D,flag:r.flag,snap:st.snapped,buf:`${b.t0.toFixed(2)}`});
     if(this.trace.length>60000)this.trace.splice(0,10000)}}
-  return out}
+  this.lastPoses=out;return out}
  stats(){const e=[...this.errs].sort((a,b)=>a-b);const q=(p:number)=>e.length?e[Math.min(e.length-1,Math.floor(p*e.length))]:null;
   let back=0,worst=0,snaps=0;for(const d of this.diag.values()){back+=d.back;worst=Math.min(worst,d.worstBack);snaps+=d.snaps}
   return {frames:this.frames,backwardSteps:back,worstBackwardM:worst,snaps,snapsBy:{...this.snapsBy},errorM:{p50:q(.5),p95:q(.95),p99:q(.99),max:e.length?e[e.length-1]:null},mode:this.mode}}

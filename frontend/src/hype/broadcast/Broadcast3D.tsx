@@ -27,6 +27,9 @@ const radioMode=()=>{try{return localStorage.getItem('rhx-comm-radio-mode')==='r
 const CAMS:[CameraMode,string,string][]=[['pod','TV Pod','Above the airbox, looking over the halo'],['broadcast','Broadcast','Fixed trackside cameras that pan and cut'],['cockpit','Cockpit','Driver\'s eye, inside the halo']];
 const hms=(s:number|null)=>s==null||!Number.isFinite(s)?'—':`${Math.floor(s/3600)?Math.floor(s/3600)+':':''}${String(Math.floor(s%3600/60)).padStart(Math.floor(s/3600)?2:1,'0')}:${String(Math.floor(s%60)).padStart(2,'0')}`;
 const utc=(t:number|null)=>t==null?'':new Date(t*1000).toISOString().slice(11,19)+' UTC';
+/** One line for a pit visit: where the car is in it (reconstructed). */
+const pitLine=(p:{phase:string;box:string|null;long:boolean})=>p.phase==='entry'?'Entering the pit lane':p.phase==='lane'?'In the pit lane':p.phase==='stopped'?
+ (p.box?`${p.long?'In the garage area':'Stopped'} at the ${p.box} box`:p.long?'In the garage area':'Stopped in the pit lane'):'Leaving the pits';
 const metres=(m:number)=>m<1000?`${Math.round(m)} m`:`${(m/1000).toFixed(2)} km`;
 const TYRE_LETTER:Record<string,string>={SOFT:'S',MEDIUM:'M',HARD:'H',INTERMEDIATE:'I',WET:'W',S:'S',M:'M',H:'H',I:'I',W:'W'};
 const tyreOf=(c:string|null)=>c?TYRE_LETTER[c.toUpperCase()]||'?':null;
@@ -133,7 +136,7 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
  const unavailable=glErr||(info&&!info.ok&&!info.loading?(info.error||'No circuit geometry for this session.'):'');
  const t=hud?.timing;const lap=t?(hud!.totalLaps?`${Math.min(hud!.totalLaps,t.laps+1)}/${hud!.totalLaps}`:`${t.laps}`):'—';
  const status=!info||info.loading?'Building the circuit…':hud?.error?hud.error:hud?.buffering?'Loading positions…':
-  hud&&hud.flag==='none'&&hud.num?(t?.inPit?`${hud.code} is in the pit lane. ${info.source==='estimated'?'The timing feed has no pit-lane positions, so the car is not drawn.':''}`:t?.retired?`${hud.code} has retired.`:`No position for ${hud.code} at this moment.`):'';
+  hud&&hud.flag==='none'&&hud.num?(t?.inPit?`${hud.code} is in the pit lane. ${info.source==='estimated'?(hud.pitLane?'':'The timing feed has no pit-lane positions and this circuit has no pit-lane model, so the car is not drawn.'):''}`:t?.retired?`${hud.code} has retired.`:`No position for ${hud.code} at this moment.`):'';
  const recBusy=info?.recorded?.status==='loading';
  const drivers=[...rows].filter(r=>!r.knocked_out).sort((a,b)=>a.position-b.position);
  const showPreview=!!(hud?.models.preview&&hud.models.previewUsed>0);
@@ -155,6 +158,7 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
      {hud.lines.mode==='recon'&&hud.lines.selected==='recon'&&<p className="rhx-b3d-note">{hud.lines.grid?'Grid slot reconstructed from the starting order.':'Side-by-side placement reconstructed; order, gaps and timing are recorded.'}</p>}
      {hud.lines.mode==='recon'&&hud.lines.uncertain&&<p className="rhx-b3d-warn">Too little road width here to separate these cars: their order and gaps are recorded, the overlap is not.</p>}
      {hud.ghosted&&<p className="rhx-b3d-warn">Within a car length of another car: estimated positions can't tell who is where side by side, so the cars are drawn see-through.</p>}
+     {hud.pit&&<p className="rhx-b3d-note is-pit">{pitLine(hud.pit)} <b>Reconstructed</b> from the pit entry / exit timing: route{hud.pit.box?', team box (approximate)':''} and stop are not measured.</p>}
      {hud.flag==='stale'&&<p className="rhx-b3d-warn is-bad">Position is stale: no new {info?.source==='recorded'?'samples':'crossings'} for this car.</p>}
     </div>}
     {isFs&&tower&&<aside className="rhx-bt" aria-label="Standings">
@@ -182,6 +186,7 @@ export default function Broadcast3D({feed,focus,onFocus,rows,fallback,api=LIVE_A
      Preview · {hud!.models.season} chassis &amp; liveries for {hud!.models.constructors} constructors on {info?.session?.year||'this'} session data
      {hud!.models.mapped.length?<> · {hud!.models.mapped.join(', ')}</>:null}{hud!.models.generic.length?<> · generic: {hud!.models.generic.join(', ')}</>:null} · numbers from this session</div>}
     {hud?.cam&&<div className="rhx-b3d-camtag">{hud.cam}{hud.battle&&<> · battle with {hud.battle}</>}</div>}
+    {isFs&&hud?.pit&&<div className="rhx-b3d-pittag" role="note">{hud.code} · {pitLine(hud.pit)} <small>reconstructed</small></div>}
     {status&&<p className="rhx-b3d-status" role="status">{status}</p>}
     <p className="rhx-b3d-legal">Unofficial fan view, not affiliated with Formula 1. {hud?.models.count?`Cars modelled from public photos and launch material; sponsor names shown as wordmarks, official logos not reproduced.${hud.models.generic.length?' Teams without a model use the generic car.':''}`:'Generic car model.'}
      {hud?.venue?.status==='ready'?' Circuit modelled from OpenStreetMap (© OpenStreetMap contributors) and FIA data.':''}</p>

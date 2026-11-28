@@ -20,6 +20,18 @@
       "port": 8003
     },
     {
+      "name": "engine-pit-before-8004",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "C:\\f1hud_app\\scripts\\run_pit_engine.cmd", "dist-pit-before"],
+      "port": 8004
+    },
+    {
+      "name": "engine-pit-8004",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "C:\\f1hud_app\\scripts\\run_pit_engine.cmd", "dist-pit"],
+      "port": 8004
+    },
+    {
       "name": "engine-motion-8003",
       "runtimeExecutable": "cmd",
       "runtimeArgs": ["/c", "C:\\f1hud_app\\scripts\\run_motion_engine.cmd", "dist-motion"],

@@ -21,7 +21,10 @@ import bmesh
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-LAYOUT = ROOT / 'assets/3d/qatar/lusail_layout.json'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pit_lane import layout as pit_lane_layout  # noqa: E402
+
+LAYOUT =ROOT / 'assets/3d/qatar/lusail_layout.json'
 TEX = ROOT / 'assets/3d/qatar/textures'
 BLEND = ROOT / 'assets/3d/qatar/blender/lusail.blend'
 GLB = ROOT / 'frontend/public/venues/lusail/lusail.glb'
@@ -937,6 +940,8 @@ def main():
                        approx=LM['approx']),
         instances=inst,
         pit=dict(x=[round(p[0], 2) for p in pit_pts], y=[round(p[1], 2) for p in pit_pts], z=[round(p[2], 3) for p in pit_pts]),
+        # timing loops, team boxes and parking slots for the 3D Broadcast's pit visits (scripts/qatar/pit_lane.py)
+        pit_lane=pit_lane_layout(C[sub, 0], C[sub, 1], STEP * 2, LEN, [p[0] for p in pit_pts], [p[1] for p in pit_pts], [p[2] for p in pit_pts]),
         sources=dict(D['sources'], landmarks=LM['sources'], grid_note=LM.get('grid_note')),
         fit=D['fit'],
         provenance=dict(
@@ -947,7 +952,8 @@ def main():
             reconstructed=['kerb extents per corner and red/white pattern', 'run-off depth, maroon paint, blue/white bands',
                            'wall + debris fence line and height', 'floodlight pole spacing (42 m), height (22 m), lamp heads',
                            'pit building section, storey heights, LED soffits, canopy', 'grandstand rake, roof height',
-                           'Lusail Hill size/position', 'brake board positions', 'grid stagger side', 'other building heights'],
+                           'Lusail Hill size/position', 'brake board positions', 'grid stagger side', 'other building heights',
+                           'pit boxes / team garage order (approximate), pit-lane speed 80 km/h'],
             flat_assumptions=['no crossfall/camber on the asphalt', 'kerb profile 4.7 cm generic']))
     MANIFEST.write_text(json.dumps(manifest), encoding='utf-8')
     print(f'GLB {GLB.stat().st_size / 1e6:.2f} MB, manifest {MANIFEST.stat().st_size / 1e3:.0f} KB, blend {BLEND.stat().st_size / 1e6:.2f} MB')
