@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cdp import CDP  # noqa: E402
 from capture_fullscreen import HELP  # noqa: E402
 
-PROBE = r"""(()=>{const e=__rhxBroadcast;const R=window.__lod={frames:0,big:0,bigSimple:0,oldWouldSimplify:0,maxPixels:0,fovs:[]};
+PROBE = r"""(()=>{const e=__rhxBroadcast;const R=window.__lod={frames:0,big:0,bigSimple:0,oldWouldSimplify:0,maxPixels:0,fovs:[],samples:[]};
  const tick=()=>{if(!R.on)return;requestAnimationFrame(tick);R.frames++;const cam=e.camera,H=e.renderer.domElement.clientHeight;R.fovs.push(cam.fov);
   for(const [n,c] of e.cars){if(!c.group.visible||!c.lod||!c.lod[0])continue;const p=c.group.position.clone().project(cam);if(Math.abs(p.x)>1||Math.abs(p.y)>1||p.z>1)continue;
    // Project the car's approximate envelope, including yaw and camera perspective.
@@ -23,7 +23,7 @@ PROBE = r"""(()=>{const e=__rhxBroadcast;const R=window.__lod={frames:0,big:0,bi
    }
    const px=Math.max((right-left)*H*cam.aspect,(bottom-top)*H)/2;
    R.maxPixels=Math.max(R.maxPixels,px);
-   if(px>60){R.big++;if(!c.lod[0].visible)R.bigSimple++;
+   if(px>60){R.big++;if(!c.lod[0].visible){R.bigSimple++;if(R.samples.length<15)R.samples.push({n,px:Math.round(px),d:Math.round(c.group.position.distanceTo(cam.position)),fov:+cam.fov.toFixed(1),H,sel:e.selNum,mode:e.mode})}
     if(c.group.position.distanceTo(cam.position)>=70)R.oldWouldSimplify++;
    }}};R.on=true;requestAnimationFrame(tick);return true})()"""
 

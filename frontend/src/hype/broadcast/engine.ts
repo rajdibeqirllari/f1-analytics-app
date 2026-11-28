@@ -467,10 +467,7 @@ export class BroadcastEngine{
     // steer with the circuit's curvature at this point (the feed has no steering data)
     const a2=tr.at(p.d+6),b2=tr.at(p.d-6);let dh=a2.h-b2.h;dh=(dh+Math.PI*3)%(Math.PI*2)-Math.PI;const st=p.steer??THREE.MathUtils.clamp(Math.atan(3.4*dh/12)*1.15,-0.35,0.35);
     for(const s of car.steer)s.rotation.y=st;
-    // detailed model (livery decals) by on-screen size, not raw distance: zoomed Broadcast cameras sit 100-300 m away
-    const dist=car.group.position.distanceTo(this.camera.position);const zoom=Math.max(1,Math.tan(THREE.MathUtils.degToRad(23))/Math.tan(THREE.MathUtils.degToRad(this.camera.fov/2)));
-    const hi=dist/zoom<70||(num===sel&&this.mode!=='broadcast');
-    if(car.lod[0])car.lod[0].visible=hi;if(car.lod[1])car.lod[1].visible=!hi}
+}
    else{const spin=-(p.s%1000)/0.36;for(const w of car.wheels)w.rotation.z=spin}
    const own=num===sel&&this.mode!=='broadcast';car.helmet.visible=!(own&&this.mode==='cockpit');car.label.visible=!own;
    const tag=`${t?.pos??''}|${p.flag}`;if(this.labels.get(num)!==tag){this.labels.set(num,tag);const m=info.drivers[num];
@@ -489,6 +486,11 @@ export class BroadcastEngine{
   const me=sel?all.get(sel):undefined;
   if(me)this.lastSel=me;
   this.placeCamera(me||null,all,sel,tr,now);
+  // detailed model (livery decals) by on-screen size, not raw distance (zoomed Broadcast cameras sit 100-300 m away);
+  // decided after the camera moved, so the first frame after a cut is not drawn with the previous camera's choice
+  {const zoom=Math.max(1,Math.tan(THREE.MathUtils.degToRad(23))/Math.tan(THREE.MathUtils.degToRad(this.camera.fov/2)));
+   for(const [num,car] of this.cars){if(!isDetailed(car)||!car.group.visible)continue;const hi=car.group.position.distanceTo(this.camera.position)/zoom<90||(num===sel&&this.mode!=='broadcast');
+    if(car.lod[0])car.lod[0].visible=hi;if(car.lod[1])car.lod[1].visible=!hi}}
   if(this.engineSound.enabled){
    const playing=this.sessionYear(info)===2026&&!!buf&&!this.clock.paused&&!this.clock.hold&&!this.feed?.ended;
    this.engineSound.update(now,playing,this.mode==='broadcast'?'trackside':this.mode==='cockpit'?'cockpit':'pod',sel,all,info.drivers,this.camera,D,buf);
